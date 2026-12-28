@@ -1,0 +1,333 @@
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import {
+  DEFAULT_GRACE_MINUTES,
+  type ClassConfig,
+} from '../../../shared/src/contracts.js';
+import { ApiError, classesApi } from './api.js';
+
+interface ClassFormState {
+  name: string;
+  zalo_group_name: string;
+  default_end_time: string;
+  grace_minutes: string;
+  require_approval: boolean;
+  active: boolean;
+}
+
+const EMPTY_FORM: ClassFormState = {
+  name: '',
+  zalo_group_name: '',
+  default_end_time: '19:30',
+  grace_minutes: String(DEFAULT_GRACE_MINUTES),
+  require_approval: false,
+  active: true,
+};
+
+export function ClassesView() {
+  const [classes, setClasses] = useState<ClassConfig[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+  const [showForm, setShowForm] = useState(false);
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [form, setForm] = useState<ClassFormState>(EMPTY_FORM);
+  const [saving, setSaving] = useState(false);
+
+  const loadClasses = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await classesApi.list();
+      setClasses(data.classes);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Không thể tải danh sách lớp học.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadClasses();
+  }, [loadClasses]);
+
+  function openCreate() {
+    setEditingId(null);
+    setForm(EMPTY_FORM);
+    setError(null);
+    setSuccess(null);
+    setShowForm(true);
+  }
+
+  function openEdit(item: ClassConfig) {
+    setEditingId(item.id);
+    setForm({
+      name: item.name,
+      zalo_group_name: item.zalo_group_name,
+      default_end_time: item.default_end_time,
+      grace_minutes: String(item.grace_minutes),
+      require_approval: item.require_approval,
+      active: item.active,
+    });
+    setError(null);
+    setSuccess(null);
+    setShowForm(true);
+  }
+
+  function closeForm() {
+    setShowForm(false);
+    setEditingId(null);
+    setForm(EMPTY_FORM);
+  }
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError(null);
+    setSuccess(null);
+
+    const graceMinutes = Number(form.grace_minutes);
+    if (!Number.isInteger(graceMinutes) || graceMinutes < 0 || graceMinutes > 1440) {
+      setError('Khoảng chờ phải là số nguyên từ 0 đến 1440 phút.');
+      return;
+    }
+
+    const payload = {
+      name: form.name.trim(),
+      zalo_group_name: form.zalo_group_name.trim(),
+      default_end_time: form.default_end_time.trim(),
+      grace_minutes: graceMinutes,
+      require_approval: form.require_approval,
+      active: form.active,
+    };
+
+    setSaving(true);
+    try {
+      if (editingId === null) {
+        const res = await classesApi.create(payload);
+        setClasses((prev) =>
+          [...prev, res.class].sort((a, b) => a.name.localeCompare(b.name, 'vi')),
+        );
+        setSuccess(`Đã thêm lớp "${res.class.name}".`);
+      } else {
+        const res = await classesApi.update(editingId, payload);
+        setClasses((prev) =>
+          prev
+            .map((item) => (item.id === editingId ? res.class : item))
+            .sort((a, b) => a.name.localeCompare(b.name, 'vi')),
+        );
+        setSuccess(`Đã cập nhật lớp "${res.class.name}".`);
+      }
+      closeForm();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Không thể lưu thông tin lớp học.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleDelete(item: ClassConfig) {
+    if (!window.confirm(`Bạn chắc chắn muốn xóa lớp "${item.name}"?`)) {
+      return;
+    }
+    setError(null);
+    setSuccess(null);
+    try {
+      await classesApi.remove(item.id);
+      setClasses((prev) => prev.filter((row) => row.id !== item.id));
+      setSuccess(`Đã xóa lớp "${item.name}".`);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Không thể xóa lớp học.');
+    }
+  }
+
+  return (
+    <section>
+      <div className="page-header">
+        <div>
+          <h2 className="page-title">Quản lý lớp học &amp; nhóm Zalo</h2>
+          <p className="page-desc">
+            Ánh xạ chính xác từng lớp với đúng tên nhóm Zalo, giờ kết thúc mặc định và chế độ duyệt gửi.
+          </p>
+        </div>
+        <button className="btn btn-primary" type="button" onClick={openCreate}>
+          + Thêm lớp học
+        </button>
+      </div>
+
+      {error && (
+        <div className="alert alert-error" role="alert">
+          {error}
+        </div>
+      )}
+
+      {success && (
+        <div className="alert alert-success" role="status">
+          {success}
+        </div>
+      )}
+
+      {showForm && (
+        <div className="card mb-16">
+          <h3 style={{ marginTop: 0, marginBottom: 14, fontSize: '1.05rem' }}>
+            {editingId === null ? 'Thêm lớp học mới' : 'Chỉnh sửa lớp học'}
+          </h3>
+          <form onSubmit={handleSubmit}>
+            <div className="form-grid">
+              <div className="form-field">
+                <label htmlFor="class-name">Tên lớp *</label>
+                <input
+                  id="class-name"
+                  className="input"
+                  placeholder="Ví dụ: 9A"
+                  value={form.name}
+                  onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
+                  required
+                />
+              </div>
+
+              <div className="form-field">
+                <label htmlFor="zalo-group-name">Tên nhóm Zalo chính xác *</label>
+                <input
+                  id="zalo-group-name"
+                  className="input"
+                  placeholder="Ví dụ: Lớp 9A"
+                  value={form.zalo_group_name}
+                  onChange={(e) => setForm((f) => ({ ...f, zalo_group_name: e.target.value }))}
+                  required
+                />
+                <span className="form-hint">Hệ thống khớp tuyệt đối tên nhóm này trước khi gửi.</span>
+              </div>
+
+              <div className="form-field">
+                <label htmlFor="default-end-time">Giờ kết thúc mặc định (giờ VN) *</label>
+                <input
+                  id="default-end-time"
+                  className="input"
+                  type="time"
+                  value={form.default_end_time}
+                  onChange={(e) => setForm((f) => ({ ...f, default_end_time: e.target.value }))}
+                  required
+                />
+              </div>
+
+              <div className="form-field">
+                <label htmlFor="grace-minutes">Khoảng chờ trước khi gửi (phút) *</label>
+                <input
+                  id="grace-minutes"
+                  className="input"
+                  type="number"
+                  min={0}
+                  max={1440}
+                  step={1}
+                  value={form.grace_minutes}
+                  onChange={(e) => setForm((f) => ({ ...f, grace_minutes: e.target.value }))}
+                  required
+                />
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 20, marginTop: 14 }}>
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={form.require_approval}
+                  onChange={(e) => setForm((f) => ({ ...f, require_approval: e.target.checked }))}
+                />
+                <span>Chờ duyệt tay trước khi gửi</span>
+              </label>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={form.active}
+                  onChange={(e) => setForm((f) => ({ ...f, active: e.target.checked }))}
+                />
+                <span>Đang hoạt động</span>
+              </label>
+            </div>
+
+            <div className="form-actions">
+              <button className="btn btn-secondary" type="button" onClick={closeForm} disabled={saving}>
+                Hủy
+              </button>
+              <button className="btn btn-primary" type="submit" disabled={saving}>
+                {saving ? 'Đang lưu...' : editingId === null ? 'Tạo lớp học' : 'Lưu thay đổi'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      <div className="card">
+        {loading ? (
+          <div className="empty-state">Đang tải danh sách lớp học...</div>
+        ) : classes.length === 0 ? (
+          <div className="empty-state">
+            Chưa có lớp học nào. Nhấn <strong>&ldquo;Thêm lớp học&rdquo;</strong> để khai báo lớp đầu tiên.
+          </div>
+        ) : (
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Tên lớp</th>
+                  <th>Tên nhóm Zalo</th>
+                  <th>Giờ kết thúc</th>
+                  <th>Khoảng chờ</th>
+                  <th>Chế độ gửi</th>
+                  <th>Trạng thái</th>
+                  <th style={{ width: 130 }}>Thao tác</th>
+                </tr>
+              </thead>
+              <tbody>
+                {classes.map((item) => (
+                  <tr key={item.id}>
+                    <td>
+                      <strong>{item.name}</strong>
+                    </td>
+                    <td>
+                      <span className="mono-tag">{item.zalo_group_name}</span>
+                    </td>
+                    <td>{item.default_end_time}</td>
+                    <td>{item.grace_minutes} phút</td>
+                    <td>
+                      {item.require_approval ? (
+                        <span className="badge badge-warning">Chờ duyệt tay</span>
+                      ) : (
+                        <span className="badge badge-primary">Tự động</span>
+                      )}
+                    </td>
+                    <td>
+                      {item.active ? (
+                        <span className="badge badge-success">Hoạt động</span>
+                      ) : (
+                        <span className="badge badge-muted">Tạm tắt</span>
+                      )}
+                    </td>
+                    <td>
+                      <div className="row-actions">
+                        <button
+                          className="btn btn-secondary btn-sm"
+                          type="button"
+                          onClick={() => openEdit(item)}
+                        >
+                          Sửa
+                        </button>
+                        <button
+                          className="btn btn-danger btn-sm"
+                          type="button"
+                          onClick={() => void handleDelete(item)}
+                        >
+                          Xóa
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

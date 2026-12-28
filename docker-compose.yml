@@ -1,0 +1,39 @@
+services:
+  notiafterclass:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: notiafterclass
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3000}:3000"
+    env_file:
+      - .env
+    environment:
+      TZ: Asia/Ho_Chi_Minh
+      NODE_ENV: production
+      PORT: "3000"
+      HOST: "0.0.0.0"
+      DATA_DIR: /data
+      ZALO_PROFILE_DIR: /data/zalo-profile
+      ZALO_MODE: ${ZALO_MODE:-dry-run}
+    volumes:
+      - notiafterclass_data:/data
+      - notiafterclass_zalo_profile:/data/zalo-profile
+    shm_size: "1gb"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  notiafterclass_data:
+  notiafterclass_zalo_profile:

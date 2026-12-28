@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+
+# Runtime data & SQLite
+data/
+zalo-profile/
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Tests & temp artifacts
+test-results/
+playwright-report/
+tmp/
+.tmp/
+*.log
+
+# OS / Editor
+.DS_Store
+Thumbs.db

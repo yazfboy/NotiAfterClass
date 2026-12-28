@@ -1,0 +1,38 @@
+{
+  "name": "noti-after-class",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "build": "npm run build:server && npm run build:web",
+    "build:server": "tsc -p tsconfig.server.json",
+    "build:web": "tsc -p tsconfig.web.json && vite build --config web/vite.config.ts",
+    "build:pages": "node --input-type=module -e \"import { cpSync, mkdirSync, writeFileSync } from 'node:fs'; import { spawnSync } from 'node:child_process'; const env = { ...process.env, VITE_BASE_PATH: '/NotiAfterClass/', VITE_STATIC_DEMO: 'true', VITE_OUT_DIR: 'dist/pages' }; const r1 = spawnSync(process.execPath, ['node_modules/typescript/bin/tsc', '-p', 'tsconfig.web.json'], { stdio: 'inherit', env }); if (r1.status !== 0) process.exit(r1.status ?? 1); const r2 = spawnSync(process.execPath, ['node_modules/vite/bin/vite.js', 'build', '--config', 'web/vite.config.ts'], { stdio: 'inherit', env }); if (r2.status !== 0) process.exit(r2.status ?? 1); mkdirSync('dist/pages', { recursive: true }); cpSync('dist/pages/index.html', 'dist/pages/404.html'); writeFileSync('dist/pages/.nojekyll', '');\"",
+    "start": "node dist/server/src/index.js",
+    "dev": "tsx server/src/index.ts",
+    "dev:web": "vite --config web/vite.config.ts",
+    "test": "node --input-type=module -e \"import { readdirSync } from 'node:fs'; import { join } from 'node:path'; import { spawnSync } from 'node:child_process'; const files = readdirSync('tests', { recursive: true }).filter((f) => typeof f === 'string' && f.endsWith('.test.ts')).sort().map((f) => join('tests', f)); if (!files.length) { console.error('No test files found under tests/'); process.exit(1); } const res = spawnSync(process.execPath, ['--import', 'tsx', '--test', ...files], { stdio: 'inherit' }); process.exit(res.status ?? 1);\""
+  },
+  "dependencies": {
+    "exceljs": "^4.4.0",
+    "express": "^5.1.0",
+    "multer": "^2.0.0",
+    "playwright": "^1.56.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.3",
+    "@types/multer": "^2.0.0",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.5.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}
