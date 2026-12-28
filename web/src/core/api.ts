@@ -7,15 +7,6 @@ import type {
   HealthResponse,
 } from '../../../shared/src/contracts.js';
 
-import { handleDemoFetch, isStaticDemoMode } from './demoBackend.js';
-
-export function rawFetch(url: string, init: RequestInit = {}): Promise<Response> {
-  if (isStaticDemoMode()) {
-    return handleDemoFetch(url, init);
-  }
-  return fetch(url, init);
-}
-
 export class ApiError extends Error {
   public readonly status: number;
   public readonly code: string;
@@ -50,7 +41,7 @@ export async function apiFetch<T>(url: string, init: RequestInit = {}): Promise<
     headers.set('Content-Type', 'application/json');
   }
 
-  const res = await rawFetch(url, {
+  const res = await fetch(url, {
     ...init,
     headers,
     credentials: 'include',

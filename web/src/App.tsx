@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import type { AuthUser } from '../../shared/src/contracts.js';
 import { authApi, onUnauthorized } from './core/api.js';
 import { ClassesView } from './core/ClassesView.js';
-import { isStaticDemoMode, resetDemoData } from './core/demoBackend.js';
 import { LoginView } from './core/LoginView.js';
 import { ExcelFeature } from './features/excel/index.js';
 import { QueueFeature } from './features/queue/index.js';
@@ -108,36 +107,6 @@ export function App() {
       </header>
 
       <main className="app-main">
-        {isStaticDemoMode() && (
-          <div
-            role="note"
-            className="alert alert-info"
-            style={{
-              display: 'flex',
-              flexWrap: 'wrap',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 8,
-              marginBottom: 16,
-              fontSize: 13,
-            }}
-          >
-            <span>
-              <strong>Chế độ Demo tĩnh (GitHub Pages):</strong> Mọi thao tác lưu trong trình duyệt (localStorage) và mô phỏng gửi Zalo.
-              Để chạy tự động với SQLite &amp; Zalo Web thật, triển khai bằng Docker theo hướng dẫn trong <code>README.md</code>.
-            </span>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => {
-                resetDemoData();
-                window.location.reload();
-              }}
-            >
-              Đặt lại dữ liệu mẫu
-            </button>
-          </div>
-        )}
         {activeTab === 'queue' && <QueueFeature />}
         {activeTab === 'excel' && <ExcelFeature />}
         {activeTab === 'classes' && <ClassesView />}

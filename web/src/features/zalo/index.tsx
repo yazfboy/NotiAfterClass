@@ -6,7 +6,7 @@ import type {
   ZaloMode,
   ZaloSessionStatus,
 } from '../../../../shared/src/contracts.js';
-import { apiFetch, classesApi, notifyUnauthorized, rawFetch } from '../../core/api.js';
+import { apiFetch, classesApi, notifyUnauthorized } from '../../core/api.js';
 
 interface ExtendedZaloStatus extends ZaloSessionStatus {
   hasProfile?: boolean;
@@ -302,7 +302,7 @@ export function ZaloFeature() {
     setTestSending(true);
     setTestResult(null);
     try {
-      const res = await rawFetch('/api/zalo/test-send', {
+      const res = await fetch('/api/zalo/test-send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',

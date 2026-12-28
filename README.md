@@ -2,13 +2,6 @@
 
 Ứng dụng Web tự động tổng hợp và gửi thông báo sau buổi học từ file Excel (`.xlsx`) vào đúng nhóm Zalo của từng lớp bằng Playwright.
 
-## Bản Demo trực tuyến (GitHub Pages)
-
-- **Live Demo:** https://yazfboy.github.io/NotiAfterClass/
-- **Tài khoản Demo:** `admin` / `admin123` (có nút **Đăng nhập nhanh (Demo)**).
-- GitHub Pages chỉ phục vụ ứng dụng web tĩnh, nên bản online chạy ở chế độ **Demo tương tác trên trình duyệt** (`VITE_STATIC_DEMO=true`): dữ liệu lưu trong `localStorage`, đọc `.xlsx` thật ngay trên trình duyệt và mô phỏng gửi Zalo / quét QR (không kết nối Zalo thật).
-- Để chạy đầy đủ **Node.js + SQLite + Scheduler nền + Playwright điều khiển Zalo Web thật**, hãy chạy local hoặc triển khai Docker theo hướng dẫn bên dưới.
-
 ## Tính năng chính
 
 - **Quản trị an toàn (single-admin):** Bảo vệ toàn bộ Web & API bằng phiên đăng nhập `HttpOnly` cookie (`SameSite=Lax`).

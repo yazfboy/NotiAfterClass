@@ -5,7 +5,7 @@ import type {
   Lesson,
   LessonStatus,
 } from '../../../../shared/src/contracts.js';
-import { ApiError, apiFetch, rawFetch } from '../../core/api.js';
+import { ApiError, apiFetch } from '../../core/api.js';
 
 export interface ExcelRowError {
   sheet: string;
@@ -97,7 +97,7 @@ export interface SavePresetPayload {
 
 export const excelApi = {
   async downloadTemplate(): Promise<void> {
-    const res = await rawFetch('/api/excel/template', {
+    const res = await fetch('/api/excel/template', {
       method: 'GET',
       credentials: 'include',
     });

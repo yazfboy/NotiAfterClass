@@ -1,7 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import type { AuthUser } from '../../../shared/src/contracts.js';
 import { ApiError, authApi } from './api.js';
-import { isStaticDemoMode } from './demoBackend.js';
 
 interface LoginViewProps {
   onSuccess: (user: AuthUser) => void;
@@ -12,13 +11,13 @@ export function LoginView({ onSuccess }: LoginViewProps) {
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const demoMode = isStaticDemoMode();
 
-  async function doLogin(u: string, p: string) {
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
     setError(null);
     setSubmitting(true);
     try {
-      const res = await authApi.login(u.trim(), p);
+      const res = await authApi.login(username.trim(), password);
       setPassword('');
       onSuccess(res.user);
     } catch (err) {
@@ -30,11 +29,6 @@ export function LoginView({ onSuccess }: LoginViewProps) {
     } finally {
       setSubmitting(false);
     }
-  }
-
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    await doLogin(username, password);
   }
 
   return (
@@ -85,23 +79,6 @@ export function LoginView({ onSuccess }: LoginViewProps) {
           <button className="btn btn-primary" type="submit" disabled={submitting}>
             {submitting ? 'Đang đăng nhập...' : 'Đăng nhập'}
           </button>
-
-          {demoMode && (
-            <div className="alert alert-info" style={{ marginTop: 12, fontSize: 13 }}>
-              <p style={{ margin: '0 0 8px' }}>
-                <strong>Bản Demo tĩnh (GitHub Pages):</strong> Dữ liệu lưu trên trình duyệt của bạn và mô phỏng gửi Zalo (không kết nối Zalo thật).
-                Tài khoản thử: <code>admin</code> / <code>admin123</code>.
-              </p>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                disabled={submitting}
-                onClick={() => void doLogin('admin', 'admin123')}
-              >
-                Đăng nhập nhanh (Demo)
-              </button>
-            </div>
-          )}
         </form>
       </section>
     </main>
