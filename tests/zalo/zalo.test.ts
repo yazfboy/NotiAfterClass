@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -10,7 +11,7 @@ import {
   createFakeZaloServer,
   createRealZaloSender,
 } from '../../server/src/modules/zalo/index.js';
-import { normalizeGroupName } from '../../server/src/modules/zalo/utils.js';
+import { composerMatchesMessage, normalizeGroupName } from '../../server/src/modules/zalo/utils.js';
 import type { Lesson, SendLog } from '../../shared/src/contracts.js';
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -593,4 +594,184 @@ test('normalizeGroupName handles Unicode NFC/NFD, NBSP, and zero-width chars whi
   // Must remain case-sensitive and never partial-match
   assert.notEqual(normalizeGroupName('sat thủ 3am'), nfc);
   assert.notEqual(normalizeGroupName('SAT thủ 3AM Pro'), nfc);
+});
+
+test('composerMatchesMessage strictly checks all non-empty lines across Unicode/whitespace variations', () => {
+  const expected = [
+    'Lớp Primary 3 TEST – Nội dung buổi học ngày 2026-12-30',
+    '',
+    'Hôm nay lớp mình đã học: Review Unit 3',
+    'Reading Time 2 & Play 2 (Pg. 44-47)',
+    'Sam and the number 22 bus',
+    'Think About It! (Pg. 43)',
+    "Make deductions and speculate about someone's identity.",
+    'Bài tập về nhà: WB page 36-37',
+  ].join('\n');
+
+  const actualMatch = expected
+    .normalize('NFD')
+    .replace(/\n/g, '\r\n')
+    .replace(/ /g, '\u00A0') + '\u200B';
+
+  assert.equal(composerMatchesMessage(actualMatch, expected), true);
+
+  // Truncated to 1 line -> false
+  assert.equal(
+    composerMatchesMessage('Lớp Primary 3 TEST – Nội dung buổi học ngày 2026-12-30', expected),
+    false,
+  );
+
+  // Missing middle line -> false
+  const missingLine = expected.replace('Sam and the number 22 bus\n', '');
+  assert.equal(composerMatchesMessage(missingLine, expected), false);
+
+  // Empty -> false
+  assert.equal(composerMatchesMessage('', expected), false);
+});
+
+test('RealZaloSender preserves full multi-line messages via paste and blocks sending when editor truncates', { timeout: 60_000 }, async (t) => {
+  const profileDir = makeTempDir('nac-real-multiline-prof-');
+  const screenshotsDir = makeTempDir('nac-real-multiline-shots-');
+  const sentMessages: string[] = [];
+  let truncateMode = false;
+
+  const mockHtml = () => `<!DOCTYPE html>
+<html lang="vi">
+<head><meta charset="utf-8"><title>Mock Zalo Web</title></head>
+<body>
+  <input id="contact-search-input" type="text" placeholder="Tìm kiếm" />
+  <div id="results">
+    <div class="conv-item"><span class="conv-item-title__name">Primary 3 TEST</span></div>
+  </div>
+  <div id="header"><div class="header-title">Primary 3 TEST</div></div>
+  <div id="richInput" contenteditable="true" style="min-height:80px;border:1px solid #999;"></div>
+  <button data-id="btn_Chat_Send" title="Gửi">Gửi</button>
+  <script>
+    const truncateMode = ${truncateMode ? 'true' : 'false'};
+    const editor = document.getElementById('richInput');
+    const sendBtn = document.querySelector('[data-id="btn_Chat_Send"]');
+
+    function renderLines(lines) {
+      editor.innerHTML = '';
+      for (let i = 0; i < lines.length; i++) {
+        const div = document.createElement('div');
+        div.id = 'input_line_' + i;
+        div.textContent = lines[i];
+        editor.appendChild(div);
+      }
+    }
+
+    editor.addEventListener('paste', (e) => {
+      e.preventDefault();
+      const text = (e.clipboardData && e.clipboardData.getData('text/plain')) || '';
+      const lines = text.replace(/\\r\\n/g, '\\n').split('\\n');
+      renderLines(truncateMode ? [lines[0] || ''] : lines);
+    });
+
+    if (truncateMode) {
+      editor.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && e.shiftKey) {
+          e.preventDefault();
+        }
+      });
+      editor.addEventListener('input', () => {
+        const raw = editor.innerText || '';
+        const first = raw.split('\\n')[0] || '';
+        if (raw.includes('\\n')) {
+          renderLines([first]);
+        }
+      });
+    }
+
+    sendBtn.addEventListener('click', async () => {
+      const text = editor.innerText || '';
+      await fetch('/__sent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text }),
+      });
+      editor.innerHTML = '';
+    });
+  </script>
+</body>
+</html>`;
+
+  const server = http.createServer((req, res) => {
+    if (req.method === 'POST' && req.url === '/__sent') {
+      let body = '';
+      req.on('data', (chunk) => { body += chunk; });
+      req.on('end', () => {
+        const parsed = JSON.parse(body) as { text: string };
+        sentMessages.push(parsed.text);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{"ok":true}');
+      });
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(mockHtml());
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const mockUrl = `http://127.0.0.1:${addr.port}`;
+
+  const sender = createRealZaloSender({
+    profileDir,
+    screenshotsDir,
+    zaloUrl: mockUrl,
+    headless: true,
+    now: () => new Date(),
+    logger: createLogger(true),
+  });
+
+  t.after(async () => {
+    await sender.close?.();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(profileDir, { recursive: true, force: true });
+    fs.rmSync(screenshotsDir, { recursive: true, force: true });
+  });
+
+  const multiLineMsg = [
+    'Lớp Primary 3 TEST – Nội dung buổi học ngày 2026-12-30',
+    '',
+    'Hôm nay lớp mình đã học: Review Unit 3',
+    'Reading Time 2 & Play 2 (Pg. 44-47)',
+    'Sam and the number 22 bus',
+    'Think About It! (Pg. 43)',
+    "Make deductions and speculate about someone's identity.",
+    'Bài tập về nhà: WB page 36-37',
+  ].join('\n');
+
+  // Case A: All lines survive intact in Zalo-style #richInput paste handler
+  truncateMode = false;
+  const okRes = await sender.testSend({ groupName: 'Primary 3 TEST', message: multiLineMsg });
+  assert.equal(okRes.ok, true, `Expected full send to succeed: ${JSON.stringify(okRes)}`);
+  assert.equal(sentMessages.length, 1);
+  assert.equal(composerMatchesMessage(sentMessages[0], multiLineMsg), true, `Delivered text was truncated: ${sentMessages[0]}`);
+
+  // Case B: Broken editor truncates to 1 line -> MUST block send & save screenshot
+  sentMessages.length = 0;
+  truncateMode = true;
+  // Close & reopen sender so mock page reloads with truncateMode=true
+  await sender.close?.();
+  const senderTrunc = createRealZaloSender({
+    profileDir,
+    screenshotsDir,
+    zaloUrl: mockUrl,
+    headless: true,
+    now: () => new Date(),
+    logger: createLogger(true),
+  });
+  try {
+    const blockedRes = await senderTrunc.testSend({ groupName: 'Primary 3 TEST', message: multiLineMsg });
+    assert.equal(blockedRes.ok, false);
+    assert.equal(blockedRes.error_code, 'SEND_FAILED');
+    assert.equal(sentMessages.length, 0, 'Truncated message MUST NOT be sent');
+    assert.ok(blockedRes.screenshot_path, 'Expected error screenshot when send is blocked');
+    assert.equal(fs.existsSync(blockedRes.screenshot_path!), true);
+  } finally {
+    await senderTrunc.close?.();
+  }
 });

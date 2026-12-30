@@ -52,6 +52,8 @@ interface LessonJoinedRow {
   sent_at: string | null;
   source_sheet: string | null;
   source_row: number | null;
+  last_send_mode: ZaloMode | null;
+  last_send_dry_run: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -77,6 +79,8 @@ function mapLessonRow(row: LessonJoinedRow): Lesson {
     sent_at: row.sent_at,
     source_sheet: row.source_sheet,
     source_row: row.source_row,
+    last_send_mode: row.last_send_mode ?? null,
+    last_send_dry_run: row.last_send_dry_run === 1,
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
@@ -103,6 +107,8 @@ const LESSON_SELECT_SQL = `
     l.sent_at,
     l.source_sheet,
     l.source_row,
+    (SELECT sl.mode FROM send_logs sl WHERE sl.lesson_id = l.id AND sl.is_test = 0 ORDER BY sl.id DESC LIMIT 1) AS last_send_mode,
+    (SELECT sl.dry_run FROM send_logs sl WHERE sl.lesson_id = l.id AND sl.is_test = 0 ORDER BY sl.id DESC LIMIT 1) AS last_send_dry_run,
     l.created_at,
     l.updated_at
   FROM lessons l
@@ -846,6 +852,36 @@ export function createLessonsModule(ctx: AppContext): ModuleDefinition {
     } catch (err) {
       next(err);
     }
+  });
+
+  router.post('/:id/reopen-dry-run', (req: Request, res: Response) => {
+    const id = parseId(String(req.params.id));
+    const existing = getLessonById(ctx.db, id);
+    if (!existing) {
+      throw new HttpError(404, 'Không tìm thấy buổi học.', 'LESSON_NOT_FOUND');
+    }
+    if (existing.status !== 'sent' || existing.last_send_dry_run !== true) {
+      throw new HttpError(
+        409,
+        'Chỉ có thể mở lại buổi học đã gửi ở chế độ Chạy thử (Dry-run).',
+        'NOT_DRY_RUN_SENT',
+      );
+    }
+
+    const nowIso = ctx.now().toISOString();
+    const resDb = ctx.db
+      .prepare(
+        `UPDATE lessons
+         SET status = 'scheduled', sent_at = NULL, last_error = NULL, updated_at = ?
+         WHERE id = ? AND status = 'sent'`,
+      )
+      .run(nowIso, id);
+
+    if (Number(resDb.changes) !== 1) {
+      throw new HttpError(409, 'Không thể mở lại buổi học ở trạng thái hiện tại.', 'INVALID_STATUS');
+    }
+
+    res.status(200).json({ lesson: getLessonById(ctx.db, id) });
   });
 
   router.delete('/', (req: Request, res: Response) => {

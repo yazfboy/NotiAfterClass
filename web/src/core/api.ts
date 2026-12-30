@@ -124,6 +124,13 @@ export const lessonsApi = {
     apiFetch<{ ok: boolean; scope: 'all'; deletedLessons: number }>('/api/lessons?scope=all', {
       method: 'DELETE',
     }),
+  reopenDryRun: (id: number) =>
+    apiFetch<{ lesson: import('../../../shared/src/contracts.js').Lesson }>(
+      `/api/lessons/${id}/reopen-dry-run`,
+      {
+        method: 'POST',
+      },
+    ),
 };
 
 export const systemApi = {

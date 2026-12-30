@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { AuthUser, ZaloMode } from '../../shared/src/contracts.js';
-import { authApi, onUnauthorized } from './core/api.js';
+import { ApiError, apiFetch, authApi, onUnauthorized } from './core/api.js';
 import { ClassesView } from './core/ClassesView.js';
+import { ConfirmModal } from './core/ConfirmModal.js';
 import { DataManagerModal } from './core/DataManagerModal.js';
 import { isDesktopEnvironment } from './core/desktopBridge.js';
 import { LoginView } from './core/LoginView.js';
@@ -32,6 +33,8 @@ export function App() {
   const [dataManagerOpen, setDataManagerOpen] = useState(false);
   const [dataVersion, setDataVersion] = useState(0);
   const [globalNotice, setGlobalNotice] = useState<string | null>(null);
+  const [confirmEnableReal, setConfirmEnableReal] = useState(false);
+  const [switchingReal, setSwitchingReal] = useState(false);
 
   useEffect(() => {
     onUnauthorized(() => {
@@ -99,6 +102,25 @@ export function App() {
         if (h.zalo_mode) setZaloMode(h.zalo_mode);
       })
       .catch(() => {});
+  }
+
+  async function handleEnableRealMode() {
+    setSwitchingReal(true);
+    try {
+      const res = await apiFetch<{ mode: ZaloMode }>('/api/zalo/mode', {
+        method: 'PUT',
+        body: JSON.stringify({ mode: 'real' }),
+      });
+      setZaloMode(res.mode);
+      setDataVersion((v) => v + 1);
+      setGlobalNotice('Đã chuyển sang chế độ Gửi Zalo thật. Hãy đảm bảo bạn đã quét QR Zalo Web trước khi đến giờ gửi.');
+      setConfirmEnableReal(false);
+    } catch (err) {
+      setGlobalNotice(err instanceof ApiError ? err.message : 'Không thể chuyển sang chế độ Gửi Zalo thật.');
+      setConfirmEnableReal(false);
+    } finally {
+      setSwitchingReal(false);
+    }
   }
 
   if (checkingAuth) {
@@ -172,6 +194,22 @@ export function App() {
       </header>
 
       <main className="app-main">
+        {zaloMode === 'dry-run' && (
+          <div className="dry-run-banner" role="alert" data-testid="dry-run-warning-banner">
+            <span className="dry-run-banner-text">
+              ⚠️ Đang ở chế độ <strong>CHẠY THỬ (Dry-run)</strong>: lịch đến giờ sẽ chỉ mô phỏng,{' '}
+              <strong>KHÔNG gửi tin vào Zalo thật</strong>.
+            </span>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              data-testid="banner-switch-real-btn"
+              onClick={() => setConfirmEnableReal(true)}
+            >
+              Bật Gửi Zalo thật
+            </button>
+          </div>
+        )}
         {globalNotice && (
           <div className="alert alert-success global-notice" role="status">
             <span>{globalNotice}</span>
@@ -215,6 +253,21 @@ export function App() {
         open={dataManagerOpen}
         onClose={() => setDataManagerOpen(false)}
         onDataChanged={handleDataChanged}
+      />
+
+      <ConfirmModal
+        open={confirmEnableReal}
+        title="Bật chế độ Gửi Zalo thật?"
+        description={
+          <p style={{ margin: 0 }}>
+            Khi bật chế độ này, mọi buổi học đến giờ sẽ gửi thật vào đúng nhóm Zalo đã cấu hình. Hãy chắc chắn bạn đã quét mã QR và gửi thử nhóm Test thành công.
+          </p>
+        }
+        confirmLabel="Bật Gửi Zalo thật"
+        danger={false}
+        busy={switchingReal}
+        onCancel={() => setConfirmEnableReal(false)}
+        onConfirm={() => void handleEnableRealMode()}
       />
     </div>
   );

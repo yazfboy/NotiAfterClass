@@ -382,3 +382,150 @@ test('Playwright UI: confirmation modals guard bulk delete, clear all classes, a
   assert.deepEqual(pageErrors, [], `Unexpected page errors: ${JSON.stringify(pageErrors)}`);
   assert.deepEqual(serverErrors, [], `Unexpected HTTP 5xx errors: ${JSON.stringify(serverErrors)}`);
 });
+
+test('Reset preserves zalo_mode unless resetZaloProfile=true, and dry-run sent lessons can be reopened safely', async (t) => {
+  const dataDir = makeTempDir('nac-reset-mode-');
+  const zaloProfileDir = makeTempDir('nac-reset-mode-prof-');
+  const prevEnvMode = process.env.ZALO_MODE;
+  delete process.env.ZALO_MODE;
+
+  t.after(() => {
+    if (prevEnvMode !== undefined) {
+      process.env.ZALO_MODE = prevEnvMode;
+    }
+    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(zaloProfileDir, { recursive: true, force: true });
+  });
+
+  // 1) Switch to 'fake' (persisted), reset with resetZaloProfile=false -> restart MUST keep 'fake'
+  const app1 = createApp({
+    port: 0,
+    dataDir,
+    zaloProfileDir,
+    desktopMode: true,
+    disableScheduler: true,
+    silentLogs: true,
+  });
+  try {
+    const { port } = await app1.start();
+    const base = `http://127.0.0.1:${port}`;
+    const sw = await fetch(`${base}/api/zalo/mode`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'fake' }),
+    });
+    assert.equal(sw.status, 200);
+
+    const resetKeep = await fetch(`${base}/api/system/reset`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ confirm: true, resetZaloProfile: false }),
+    });
+    assert.equal(resetKeep.status, 200);
+  } finally {
+    await app1.close();
+  }
+
+  const app2 = createApp({
+    port: 0,
+    dataDir,
+    zaloProfileDir,
+    desktopMode: true,
+    disableScheduler: true,
+    silentLogs: true,
+  });
+  try {
+    const { port } = await app2.start();
+    const base = `http://127.0.0.1:${port}`;
+    const health = (await (await fetch(`${base}/api/health`)).json()) as { zalo_mode: string };
+    assert.equal(health.zalo_mode, 'fake', 'Reset with resetZaloProfile=false must preserve zalo_mode across restart');
+
+    // Reset with resetZaloProfile=true -> resets zalo_mode back to dry-run
+    const resetWipe = await fetch(`${base}/api/system/reset`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ confirm: true, resetZaloProfile: true }),
+    });
+    assert.equal(resetWipe.status, 200);
+  } finally {
+    await app2.close();
+  }
+
+  // 2) After resetZaloProfile=true, desktopMode restarts in dry-run; test dry-run badge & reopen-dry-run
+  const app3 = createApp({
+    port: 0,
+    dataDir,
+    zaloProfileDir,
+    desktopMode: true,
+    disableScheduler: true,
+    silentLogs: true,
+  });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const { port } = await app3.start();
+    const base = `http://127.0.0.1:${port}`;
+    const health = (await (await fetch(`${base}/api/health`)).json()) as { zalo_mode: string };
+    assert.equal(health.zalo_mode, 'dry-run');
+
+    const ts = new Date().toISOString();
+    const clsId = Number(
+      app3.db
+        .prepare("INSERT INTO classes (name, zalo_group_name, default_end_time, grace_minutes, require_approval, active, created_at, updated_at) VALUES ('9A', 'Lớp 9A', '19:30', 15, 0, 1, ?, ?)")
+        .run(ts, ts).lastInsertRowid,
+    );
+    const dryLessonId = Number(
+      app3.db
+        .prepare("INSERT INTO lessons (class_id, lesson_date, slot_index, topic, rendered_message, end_time, scheduled_send_at, status, created_at, updated_at) VALUES (?, '2026-12-30', 1, 'Dry', 'Dry msg', '19:30', ?, 'scheduled', ?, ?)")
+        .run(clsId, ts, ts, ts).lastInsertRowid,
+    );
+    const realLessonId = Number(
+      app3.db
+        .prepare("INSERT INTO lessons (class_id, lesson_date, slot_index, topic, rendered_message, end_time, scheduled_send_at, status, sent_at, created_at, updated_at) VALUES (?, '2026-12-31', 1, 'Real', 'Real msg', '19:30', ?, 'sent', ?, ?, ?)")
+        .run(clsId, ts, ts, ts, ts).lastInsertRowid,
+    );
+    app3.db
+      .prepare("INSERT INTO send_logs (lesson_id, class_id, zalo_group_name, message, mode, dry_run, is_test, status, created_at) VALUES (?, ?, 'Lớp 9A', 'Real msg', 'real', 0, 0, 'sent', ?)")
+      .run(realLessonId, clsId, ts);
+
+    // Send dryLessonId in dry-run mode
+    const sendRes = await fetch(`${base}/api/lessons/${dryLessonId}/send`, { method: 'POST' });
+    assert.equal(sendRes.status, 200);
+    const sendJson = (await sendRes.json()) as { lesson: Lesson };
+    assert.equal(sendJson.lesson.status, 'sent');
+    assert.equal(sendJson.lesson.last_send_mode, 'dry-run');
+    assert.equal(sendJson.lesson.last_send_dry_run, true);
+
+    // Cannot reopen a lesson sent in real mode
+    const reopenReal = await fetch(`${base}/api/lessons/${realLessonId}/reopen-dry-run`, { method: 'POST' });
+    assert.equal(reopenReal.status, 409);
+    const reopenRealJson = (await reopenReal.json()) as { code: string };
+    assert.equal(reopenRealJson.code, 'NOT_DRY_RUN_SENT');
+
+    // UI check: warning banner visible at desktop & mobile without overflow, and reopen button works
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await context.newPage();
+    await page.goto(base, { waitUntil: 'networkidle' });
+    await page.locator('[data-testid="dry-run-warning-banner"]').waitFor({ timeout: 10_000 });
+    await checkNoHorizontalOverflow(page, { width: 1280, height: 800 }, 'desktop/dry-run-banner');
+    await checkNoHorizontalOverflow(page, { width: 390, height: 844 }, 'mobile/dry-run-banner');
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    await page.getByRole('button', { name: 'Hàng đợi', exact: true }).click();
+    await page.locator(`[data-testid="lesson-dryrun-badge-${dryLessonId}"]`).waitFor({ timeout: 10_000 });
+    await page.locator(`[data-testid="reopen-dryrun-${dryLessonId}"]`).click();
+    await page.waitForFunction(
+      (id: number) =>
+        document.querySelector(`[data-testid="lesson-card-${id}"]`)?.getAttribute('data-lesson-status') === 'scheduled',
+      dryLessonId,
+      { timeout: 10_000 },
+    );
+
+    const reopenedRes = (await (await fetch(`${base}/api/lessons/${dryLessonId}`)).json()) as { lesson: Lesson };
+    assert.equal(reopenedRes.lesson.status, 'scheduled');
+    assert.equal(reopenedRes.lesson.sent_at, null);
+    await context.close();
+  } finally {
+    await browser.close().catch(() => {});
+    await app3.close();
+  }
+});

@@ -81,6 +81,8 @@ export interface Lesson {
   sent_at: string | null;
   source_sheet: string | null;
   source_row: number | null;
+  last_send_mode?: ZaloMode | null;
+  last_send_dry_run?: boolean;
   created_at: string;
   updated_at: string;
 }

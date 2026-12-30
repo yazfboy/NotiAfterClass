@@ -21,6 +21,31 @@ export function normalizeGroupName(value: string): string {
     .trim();
 }
 
+/**
+ * Verifies that the text currently inside a Zalo Web composer (#richInput)
+ * contains every non-empty line of the expected message in exact order,
+ * ignoring CRLF/LF differences, NBSP, zero-width characters, and Unicode NFC/NFD forms.
+ */
+export function composerMatchesMessage(actualComposerText: string, expectedMessage: string): boolean {
+  const toNonEmptyLines = (raw: string): string[] =>
+    raw
+      .replace(/\r\n/g, '\n')
+      .replace(/\r/g, '\n')
+      .replace(/\u00A0/g, ' ')
+      .replace(/[\u200B\u200C\u200D\uFEFF]/g, '')
+      .normalize('NFC')
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+
+  const expectedLines = toNonEmptyLines(expectedMessage);
+  const actualLines = toNonEmptyLines(actualComposerText);
+
+  if (expectedLines.length === 0) return false;
+  if (actualLines.length !== expectedLines.length) return false;
+  return expectedLines.every((line, i) => actualLines[i] === line);
+}
+
 export function sanitizeScreenshotFilename(rawPath: string | null | undefined): string | null {
   if (!rawPath) return null;
   const base = path.basename(rawPath).trim();

@@ -1,6 +1,7 @@
 import { Router, type Request, type Response } from 'express';
 import type { SystemDataSummary, SystemResetResult } from '../../../shared/src/contracts.js';
 import type { AppContext } from './context.js';
+import { setSetting } from './db.js';
 import { HttpError } from './errors.js';
 import { ensureDefaultTemplate } from '../modules/templates/index.js';
 import { clearScreenshotFiles } from '../modules/zalo/index.js';
@@ -91,7 +92,12 @@ export function createMaintenanceRouter(
         ctx.db.prepare('DELETE FROM templates').run();
         ctx.db.prepare('DELETE FROM excel_presets').run();
         ctx.db.prepare('DELETE FROM classes').run();
-        ctx.db.prepare('DELETE FROM app_settings').run();
+        if (body.resetZaloProfile === true) {
+          ctx.db.prepare('DELETE FROM app_settings').run();
+        } else {
+          ctx.db.prepare("DELETE FROM app_settings WHERE key <> 'zalo_mode'").run();
+          setSetting(ctx.db, 'zalo_mode', ctx.config.zaloMode, nowIso);
+        }
         ensureDefaultTemplate(ctx.db, nowIso);
         ctx.db.exec('COMMIT');
       } catch (err) {

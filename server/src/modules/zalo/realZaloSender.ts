@@ -13,6 +13,7 @@ import type { Logger } from '../../core/logger.js';
 import { resolveBrowserLaunchOptions } from './browserLauncher.js';
 import {
   captureLocatorPngDataUrl,
+  composerMatchesMessage,
   createAsyncMutex,
   normalizeGroupName,
   saveErrorScreenshot,
@@ -171,17 +172,96 @@ async function extractItemTitle(item: Locator): Promise<string> {
   }
 }
 
-async function insertMultilineText(page: Page, input: Locator, message: string): Promise<void> {
+async function clearComposer(page: Page, input: Locator): Promise<void> {
   await input.click();
-  const normalized = message.replace(/\r\n/g, '\n');
-  const lines = normalized.split('\n');
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i]) {
-      await page.keyboard.insertText(lines[i]);
+  await page.waitForTimeout(80);
+  await page.keyboard.press('Control+A');
+  await page.keyboard.press('Backspace');
+  await page.waitForTimeout(80);
+}
+
+async function readComposerText(input: Locator): Promise<string> {
+  return input.innerText({ timeout: 2_000 }).catch(() => '');
+}
+
+async function insertMultilineText(
+  page: Page,
+  input: Locator,
+  message: string,
+): Promise<{ ok: boolean; actualText: string }> {
+  const normalized = message.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+
+  // Strategy 1: Native clipboard paste (Control+V)
+  try {
+    await clearComposer(page, input);
+    const wrote = await page
+      .evaluate(async (text) => {
+        if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+          return false;
+        }
+        await navigator.clipboard.writeText(text);
+        return true;
+      }, normalized)
+      .catch(() => false);
+    if (wrote) {
+      await page.keyboard.press('Control+V');
+      await page.waitForTimeout(300);
+      const actualText = await readComposerText(input);
+      if (composerMatchesMessage(actualText, normalized)) {
+        return { ok: true, actualText };
+      }
     }
-    if (i < lines.length - 1) {
-      await page.keyboard.press('Shift+Enter');
+  } catch {
+    // Fall through to Strategy 2
+  }
+
+  // Strategy 2: Synthetic ClipboardEvent('paste') with DataTransfer
+  try {
+    await clearComposer(page, input);
+    await input.evaluate((el, text) => {
+      const dt = new DataTransfer();
+      dt.setData('text/plain', text);
+      const evt = new ClipboardEvent('paste', {
+        clipboardData: dt,
+        bubbles: true,
+        cancelable: true,
+      });
+      el.dispatchEvent(evt);
+    }, normalized);
+    await page.waitForTimeout(300);
+    const actualText = await readComposerText(input);
+    if (composerMatchesMessage(actualText, normalized)) {
+      return { ok: true, actualText };
     }
+  } catch {
+    // Fall through to Strategy 3
+  }
+
+  // Strategy 3: Paced line-by-line input (Shift down + Enter + Shift up with settle delay)
+  try {
+    await clearComposer(page, input);
+    const lines = normalized.split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i]) {
+        await page.keyboard.insertText(lines[i]);
+        await page.waitForTimeout(80);
+      }
+      if (i < lines.length - 1) {
+        await page.keyboard.down('Shift');
+        await page.keyboard.press('Enter');
+        await page.keyboard.up('Shift');
+        await page.waitForTimeout(120);
+      }
+    }
+    await page.waitForTimeout(250);
+    const actualText = await readComposerText(input);
+    if (composerMatchesMessage(actualText, normalized)) {
+      return { ok: true, actualText };
+    }
+    return { ok: false, actualText };
+  } catch {
+    const actualText = await readComposerText(input);
+    return { ok: false, actualText };
   }
 }
 
@@ -227,6 +307,13 @@ export function createRealZaloSender(options: RealZaloSenderOptions): ZaloSender
         persistentContext = null;
       }
     });
+    try {
+      await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], {
+        origin: new URL(zaloUrl).origin,
+      });
+    } catch {
+      // Non-fatal; fallback strategies remain active
+    }
     persistentContext = ctx;
     return ctx;
   }
@@ -395,8 +482,28 @@ export function createRealZaloSender(options: RealZaloSenderOptions): ZaloSender
             };
           }
 
-          await insertMultilineText(page, composer, messageText);
-          await page.waitForTimeout(200);
+          const insertRes = await insertMultilineText(page, composer, messageText);
+          if (!insertRes.ok) {
+            const screenshotPath = await saveErrorScreenshot(page, options.screenshotsDir, 'real-multiline-mismatch');
+            await clearComposer(page, composer).catch(() => {});
+            options.logger.error('RealZaloSender blocked truncated send', {
+              mode: 'real',
+              group: targetGroup,
+              expectedLength: messageText.length,
+              actualLength: insertRes.actualText.length,
+            });
+            return {
+              ok: false,
+              mode: 'real',
+              dry_run: false,
+              error_code: 'SEND_FAILED',
+              error_message:
+                'Không thể nhập đủ toàn bộ nội dung nhiều dòng vào ô chat Zalo Web. Đã chặn gửi để tránh gửi thiếu nội dung.',
+              screenshot_path: screenshotPath,
+            };
+          }
+
+          await page.waitForTimeout(250);
 
           const sendBtn = await findFirstVisible(page, SEND_BUTTON_SELECTORS);
           if (sendBtn) {
@@ -569,6 +676,13 @@ export function createRealZaloSender(options: RealZaloSenderOptions): ZaloSender
             interactiveContext = null;
           }
         });
+        try {
+          await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], {
+            origin: new URL(zaloUrl).origin,
+          });
+        } catch {
+          // Non-fatal; fallback strategies remain active
+        }
         interactiveContext = ctx;
         const page = ctx.pages()[0] ?? (await ctx.newPage());
         await page.goto(zaloUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});

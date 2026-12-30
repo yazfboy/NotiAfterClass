@@ -376,6 +376,24 @@ export function QueueFeature({ initialStatus = 'all' }: QueueFeatureProps) {
     }
   }
 
+  async function handleReopenDryRun(lesson: Lesson) {
+    if (busyId !== null) return;
+    setBusyId(lesson.id);
+    setError(null);
+    setSuccess(null);
+    try {
+      const res = await lessonsApi.reopenDryRun(lesson.id);
+      replaceLesson(res.lesson);
+      setSuccess(
+        `Đã mở lại buổi học lớp "${res.lesson.class_name ?? lesson.class_id}" (${res.lesson.lesson_date}) về Chờ gửi. Hãy chắc chắn đã bật "Gửi Zalo thật" trước khi gửi.`,
+      );
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Không thể mở lại buổi học.');
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   const completedCount = useMemo(
     () => lessons.filter((l) => l.status === 'sent' || l.status === 'cancelled').length,
     [lessons],
@@ -628,6 +646,15 @@ export function QueueFeature({ initialStatus = 'all' }: QueueFeatureProps) {
                     >
                       {st.label}
                     </span>
+                    {isSent && lesson.last_send_dry_run && (
+                      <span
+                        className="badge badge-warning"
+                        data-testid={`lesson-dryrun-badge-${lesson.id}`}
+                        title="Lần gửi trước diễn ra ở chế độ Chạy thử (Dry-run), chưa gửi vào Zalo thật"
+                      >
+                        Chỉ gửi thử (chưa gửi Zalo thật)
+                      </span>
+                    )}
                     {lesson.custom_message && (
                       <span className="badge badge-primary" title="Tin nhắn đã được chỉnh sửa thủ công">
                         Đã sửa tay
@@ -657,6 +684,18 @@ export function QueueFeature({ initialStatus = 'all' }: QueueFeatureProps) {
                         onClick={() => void handleSendAction(lesson, 'send')}
                       >
                         {isSent ? 'Đã gửi' : isBusyThis ? 'Đang gửi...' : 'Gửi ngay'}
+                      </button>
+                    )}
+
+                    {isSent && lesson.last_send_dry_run && (
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        type="button"
+                        data-testid={`reopen-dryrun-${lesson.id}`}
+                        disabled={isAnyBusy}
+                        onClick={() => void handleReopenDryRun(lesson)}
+                      >
+                        Mở lại để gửi thật
                       </button>
                     )}
 
