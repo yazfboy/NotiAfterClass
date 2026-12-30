@@ -848,5 +848,57 @@ export function createLessonsModule(ctx: AppContext): ModuleDefinition {
     }
   });
 
+  router.delete('/', (req: Request, res: Response) => {
+    const rawScope = String(req.query.scope ?? 'all').trim().toLowerCase();
+    const scope = rawScope === 'done' ? 'completed' : rawScope;
+
+    if (scope !== 'all' && scope !== 'completed') {
+      throw new HttpError(
+        400,
+        'Phạm vi xóa không hợp lệ. Chỉ chấp nhận: all, completed, done.',
+        'VALIDATION_ERROR',
+      );
+    }
+
+    if (scope === 'all') {
+      const inFlight = getInFlightSet(ctx.db);
+      const sendingRow = ctx.db
+        .prepare("SELECT COUNT(*) AS cnt FROM lessons WHERE status = 'sending'")
+        .get() as { cnt: number };
+      if (inFlight.size > 0 || sendingRow.cnt > 0) {
+        throw new HttpError(
+          409,
+          'Đang có buổi học trong quá trình gửi. Vui lòng đợi gửi xong rồi thử lại.',
+          'SEND_IN_PROGRESS',
+        );
+      }
+      const deletedLessons = Number(ctx.db.prepare('DELETE FROM lessons').run().changes);
+      res.status(200).json({ ok: true, scope: 'all', deletedLessons });
+      return;
+    }
+
+    const deletedLessons = Number(
+      ctx.db.prepare("DELETE FROM lessons WHERE status IN ('sent', 'cancelled')").run().changes,
+    );
+    res.status(200).json({ ok: true, scope: 'completed', deletedLessons });
+  });
+
+  router.delete('/:id', (req: Request, res: Response) => {
+    const id = parseId(String(req.params.id));
+    const existing = getLessonById(ctx.db, id);
+    if (!existing) {
+      throw new HttpError(404, 'Không tìm thấy buổi học.', 'LESSON_NOT_FOUND');
+    }
+    if (existing.status === 'sending' || getInFlightSet(ctx.db).has(id)) {
+      throw new HttpError(409, 'Không thể xóa buổi học đang gửi.', 'SEND_IN_PROGRESS');
+    }
+
+    const delRes = ctx.db.prepare("DELETE FROM lessons WHERE id = ? AND status <> 'sending'").run(id);
+    if (Number(delRes.changes) !== 1) {
+      throw new HttpError(409, 'Không thể xóa buổi học đang gửi.', 'SEND_IN_PROGRESS');
+    }
+    res.status(200).json({ ok: true, id });
+  });
+
   return { router };
 }

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import type { AuthUser } from '../../shared/src/contracts.js';
+import type { AuthUser, ZaloMode } from '../../shared/src/contracts.js';
 import { authApi, onUnauthorized } from './core/api.js';
 import { ClassesView } from './core/ClassesView.js';
+import { DataManagerModal } from './core/DataManagerModal.js';
 import { isDesktopEnvironment } from './core/desktopBridge.js';
 import { LoginView } from './core/LoginView.js';
 import { ExcelFeature } from './features/excel/index.js';
@@ -24,8 +25,13 @@ const NAV_ITEMS: { key: TabKey; label: string }[] = [
 export function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [desktopMode, setDesktopMode] = useState<boolean>(() => isDesktopEnvironment());
+  const [zaloMode, setZaloMode] = useState<ZaloMode | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [activeTab, setActiveTab] = useState<TabKey>(() => (isDesktopEnvironment() ? 'today' : 'classes'));
+  const [queueInitialStatus, setQueueInitialStatus] = useState<string>('all');
+  const [dataManagerOpen, setDataManagerOpen] = useState(false);
+  const [dataVersion, setDataVersion] = useState(0);
+  const [globalNotice, setGlobalNotice] = useState<string | null>(null);
 
   useEffect(() => {
     onUnauthorized(() => {
@@ -46,6 +52,9 @@ export function App() {
         if (!active) return;
         const isDesktop = isDesktopEnvironment() || Boolean(healthRes?.desktop_mode);
         setDesktopMode(isDesktop);
+        if (healthRes?.zalo_mode) {
+          setZaloMode(healthRes.zalo_mode);
+        }
         if (isDesktop) {
           setActiveTab('today');
         }
@@ -73,6 +82,25 @@ export function App() {
     }
   }
 
+  function handleNavigate(tab: TabKey, options?: { status?: string }) {
+    setGlobalNotice(null);
+    if (tab === 'queue') {
+      setQueueInitialStatus(options?.status ?? 'all');
+    }
+    setActiveTab(tab);
+  }
+
+  function handleDataChanged(message: string) {
+    setDataVersion((v) => v + 1);
+    setGlobalNotice(message);
+    authApi
+      .health()
+      .then((h) => {
+        if (h.zalo_mode) setZaloMode(h.zalo_mode);
+      })
+      .catch(() => {});
+  }
+
   if (checkingAuth) {
     return <div className="center-loading">Đang kiểm tra phiên đăng nhập...</div>;
   }
@@ -95,15 +123,31 @@ export function App() {
             <div className="brand-mark" aria-hidden="true">NA</div>
             <div>
               <p className="brand-title">NotiAfterClass</p>
-              <p className="brand-sub">Thông báo sau buổi học qua Zalo • Giờ VN (UTC+7)</p>
+              <p className="brand-sub">Tự động gửi thông báo sau buổi học qua Zalo</p>
             </div>
           </div>
           <div className="header-actions">
+            {zaloMode && (
+              <span
+                className={`mode-pill ${zaloMode === 'real' ? 'mode-pill-real' : 'mode-pill-safe'}`}
+                title="Chế độ gửi Zalo hiện tại"
+              >
+                {zaloMode === 'real' ? 'Zalo thật' : 'Chạy thử'}
+              </span>
+            )}
+            <button
+              className="btn btn-secondary btn-sm"
+              type="button"
+              data-testid="open-data-manager-btn"
+              onClick={() => setDataManagerOpen(true)}
+            >
+              Dọn dẹp / Reset
+            </button>
             {desktopMode ? (
-              <span className="user-pill">App Desktop • Chạy nền</span>
+              <span className="user-pill">Desktop</span>
             ) : (
               <>
-                <span className="user-pill">Tài khoản: {user.username}</span>
+                <span className="user-pill">{user.username}</span>
                 <button className="btn btn-secondary btn-sm" type="button" onClick={() => void handleLogout()}>
                   Đăng xuất
                 </button>
@@ -119,7 +163,7 @@ export function App() {
               type="button"
               className={`nav-tab${activeTab === item.key ? ' active' : ''}`}
               aria-current={activeTab === item.key ? 'page' : undefined}
-              onClick={() => setActiveTab(item.key)}
+              onClick={() => handleNavigate(item.key)}
             >
               {item.label}
             </button>
@@ -128,13 +172,50 @@ export function App() {
       </header>
 
       <main className="app-main">
-        {activeTab === 'today' && <TodayFeature onNavigate={setActiveTab} />}
-        {activeTab === 'queue' && <QueueFeature />}
-        {activeTab === 'excel' && <ExcelFeature />}
-        {activeTab === 'classes' && <ClassesView />}
-        {activeTab === 'templates' && <TemplatesFeature />}
-        {activeTab === 'zalo' && <ZaloFeature />}
+        {globalNotice && (
+          <div className="alert alert-success global-notice" role="status">
+            <span>{globalNotice}</span>
+            <button
+              type="button"
+              className="notice-dismiss"
+              aria-label="Ẩn thông báo"
+              onClick={() => setGlobalNotice(null)}
+            >
+              ✕
+            </button>
+          </div>
+        )}
+        {activeTab === 'today' && (
+          <TodayFeature
+            key={`today-${dataVersion}`}
+            onNavigate={handleNavigate}
+            onOpenDataManager={() => setDataManagerOpen(true)}
+            onDataChanged={handleDataChanged}
+            onModeChange={(mode) => setZaloMode(mode)}
+          />
+        )}
+        {activeTab === 'queue' && (
+          <QueueFeature
+            key={`queue-${dataVersion}-${queueInitialStatus}`}
+            initialStatus={queueInitialStatus}
+          />
+        )}
+        {activeTab === 'excel' && <ExcelFeature key={`excel-${dataVersion}`} />}
+        {activeTab === 'classes' && <ClassesView key={`classes-${dataVersion}`} />}
+        {activeTab === 'templates' && <TemplatesFeature key={`templates-${dataVersion}`} />}
+        {activeTab === 'zalo' && (
+          <ZaloFeature
+            key={`zalo-${dataVersion}`}
+            onModeChange={(mode) => setZaloMode(mode)}
+          />
+        )}
       </main>
+
+      <DataManagerModal
+        open={dataManagerOpen}
+        onClose={() => setDataManagerOpen(false)}
+        onDataChanged={handleDataChanged}
+      />
     </div>
   );
 }

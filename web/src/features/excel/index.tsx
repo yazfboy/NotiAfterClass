@@ -471,8 +471,7 @@ export function ExcelFeature() {
         <div>
           <h2 className="page-title">Nhập dữ liệu từ Excel</h2>
           <p className="page-desc">
-            Hỗ trợ file 1 sheet chung (có cột Lớp) hoặc nhiều sheet (tên sheet = tên lớp). Map cột tùy chỉnh,
-            lưu preset và xem trước chi tiết trước khi nhập. Các buổi đã gửi sẽ được giữ nguyên tuyệt đối.
+            Chọn file .xlsx (1 sheet chung hoặc nhiều sheet theo từng lớp). Các buổi đã gửi sẽ luôn được giữ nguyên.
           </p>
         </div>
         <button
@@ -622,7 +621,10 @@ export function ExcelFeature() {
 
         {/* Step 2: Preset & flexible column mapping */}
         <div className="card mb-16">
-          <h3 style={{ margin: '0 0 12px', fontSize: '1.02rem' }}>2. Preset và ánh xạ tên cột</h3>
+          <h3 style={{ margin: '0 0 6px', fontSize: '1.02rem' }}>2. Tùy chọn: Preset và ánh xạ tên cột</h3>
+          <p style={{ margin: '0 0 12px', fontSize: '0.84rem', color: 'var(--text-muted)' }}>
+            Nếu dùng file Excel mẫu chuẩn, bạn có thể bấm thẳng <strong>Nhập file Excel</strong> bên dưới mà không cần chỉnh gì.
+          </p>
           <div className="form-grid" style={{ marginBottom: 14 }}>
             <div className="form-field">
               <label htmlFor="excel-preset-select">Áp dụng preset đã lưu</label>
@@ -742,7 +744,7 @@ export function ExcelFeature() {
               onClick={() => void handlePreview()}
               disabled={previewing || uploading || !selectedFile}
             >
-              {previewing ? 'Đang xem trước...' : 'Xem trước (Preview)'}
+              {previewing ? 'Đang xem trước...' : 'Xem trước'}
             </button>
             <button
               className="btn btn-primary"

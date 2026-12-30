@@ -6,7 +6,8 @@ import {
   type Lesson,
   type LessonStatus,
 } from '../../../../shared/src/contracts.js';
-import { ApiError, apiFetch, classesApi } from '../../core/api.js';
+import { ApiError, apiFetch, classesApi, lessonsApi } from '../../core/api.js';
+import { ConfirmModal } from '../../core/ConfirmModal.js';
 
 interface SendLessonResponse {
   lesson: Lesson;
@@ -129,7 +130,17 @@ type ConfirmAction =
   | { id: number; type: 'retry_overdue' | 'retry_failed' | 'cancel' }
   | null;
 
-export function QueueFeature() {
+type BulkDeleteDialog =
+  | { type: 'single'; lesson: Lesson }
+  | { type: 'completed' }
+  | { type: 'all' }
+  | null;
+
+export interface QueueFeatureProps {
+  initialStatus?: string;
+}
+
+export function QueueFeature({ initialStatus = 'all' }: QueueFeatureProps) {
   const [lessons, setLessons] = useState<Lesson[]>([]);
   const [classes, setClasses] = useState<ClassConfig[]>([]);
   const [scheduler, setScheduler] = useState<SchedulerStatus | null>(null);
@@ -141,10 +152,12 @@ export function QueueFeature() {
   const [copiedId, setCopiedId] = useState<number | null>(null);
 
   const [classFilter, setClassFilter] = useState<string>('all');
-  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useState<string>(initialStatus);
 
   const [editDraft, setEditDraft] = useState<EditDraft | null>(null);
   const [confirmAction, setConfirmAction] = useState<ConfirmAction>(null);
+  const [deleteDialog, setDeleteDialog] = useState<BulkDeleteDialog>(null);
+  const [deleting, setDeleting] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
 
   const loadAll = useCallback(async () => {
@@ -332,6 +345,42 @@ export function QueueFeature() {
     }
   }
 
+  async function handleConfirmDelete() {
+    if (!deleteDialog) return;
+    setDeleting(true);
+    setError(null);
+    setSuccess(null);
+    try {
+      if (deleteDialog.type === 'single') {
+        await lessonsApi.remove(deleteDialog.lesson.id);
+        setLessons((prev) => prev.filter((item) => item.id !== deleteDialog.lesson.id));
+        setSuccess(
+          `Đã xóa buổi học lớp "${deleteDialog.lesson.class_name ?? deleteDialog.lesson.class_id}" (${deleteDialog.lesson.lesson_date}).`,
+        );
+      } else if (deleteDialog.type === 'completed') {
+        const res = await lessonsApi.removeCompleted();
+        setLessons((prev) => prev.filter((item) => item.status !== 'sent' && item.status !== 'cancelled'));
+        setSuccess(`Đã xóa ${res.deletedLessons} buổi học đã hoàn tất / đã hủy.`);
+      } else if (deleteDialog.type === 'all') {
+        const res = await lessonsApi.removeAll();
+        setLessons([]);
+        setSuccess(`Đã xóa toàn bộ ${res.deletedLessons} buổi học trong lịch.`);
+      }
+      setDeleteDialog(null);
+    } catch (err) {
+      setDeleteDialog(null);
+      setError(err instanceof ApiError ? err.message : 'Không thể xóa buổi học.');
+      await refreshLessonsQuietly();
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  const completedCount = useMemo(
+    () => lessons.filter((l) => l.status === 'sent' || l.status === 'cancelled').length,
+    [lessons],
+  );
+
   const statusCounts = useMemo(() => {
     const counts: Record<string, number> = { all: lessons.length };
     for (const s of LESSON_STATUSES) counts[s] = 0;
@@ -357,14 +406,14 @@ export function QueueFeature() {
     <section>
       <div className="page-header">
         <div>
-          <h2 className="page-title">Hàng đợi thông báo buổi học</h2>
+          <h2 className="page-title">Hàng đợi thông báo</h2>
           <p className="page-desc">
-            Sửa nội dung, hoãn/hủy, duyệt gửi, gửi ngay hoặc sao chép tin nhắn dự phòng. Lịch chạy theo giờ VN ({TIMEZONE}).
+            Xem, sửa, hoãn, gửi ngay hoặc dọn gọn các buổi học đã xong.
           </p>
         </div>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <div className="page-header-actions">
           <button
-            className="btn btn-secondary"
+            className="btn btn-secondary btn-sm"
             type="button"
             data-testid="scheduler-tick-button"
             onClick={() => void handleRunTick()}
@@ -373,13 +422,35 @@ export function QueueFeature() {
             {ticking ? 'Đang kiểm tra...' : 'Kiểm tra lịch ngay'}
           </button>
           <button
-            className="btn btn-secondary"
+            className="btn btn-secondary btn-sm"
             type="button"
             onClick={() => void loadAll()}
             disabled={loading}
           >
             {loading ? 'Đang tải...' : 'Làm mới'}
           </button>
+          {completedCount > 0 && (
+            <button
+              className="btn btn-secondary btn-sm"
+              type="button"
+              data-testid="clear-done-lessons-btn"
+              disabled={loading || deleting}
+              onClick={() => setDeleteDialog({ type: 'completed' })}
+            >
+              Xóa buổi đã xong ({completedCount})
+            </button>
+          )}
+          {lessons.length > 0 && (
+            <button
+              className="btn btn-danger btn-sm"
+              type="button"
+              data-testid="clear-all-lessons-btn"
+              disabled={loading || deleting}
+              onClick={() => setDeleteDialog({ type: 'all' })}
+            >
+              Xóa toàn bộ lịch
+            </button>
+          )}
         </div>
       </div>
 
@@ -388,29 +459,49 @@ export function QueueFeature() {
           className="card mb-16"
           data-testid="scheduler-status-bar"
           style={{
-            padding: '12px 16px',
+            padding: '10px 14px',
             display: 'flex',
             flexWrap: 'wrap',
             alignItems: 'center',
             justifyContent: 'space-between',
-            gap: 12,
+            gap: 10,
             background: 'var(--surface-muted)',
+            fontSize: '0.84rem',
           }}
         >
-          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10, fontSize: '0.88rem' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
             <span className={scheduler.running ? 'badge badge-success' : 'badge badge-muted'}>
-              {scheduler.running ? 'Lịch tự động: Đang bật' : 'Lịch tự động: Tắt (chỉ thủ công)'}
+              {scheduler.running ? 'Tự động gửi: Bật' : 'Tự động gửi: Tắt'}
             </span>
-            <span>Ngưỡng quá hạn: <strong>{scheduler.overdueThresholdMinutes} phút</strong></span>
-            <span style={{ color: 'var(--text-muted)' }}>
-              Giờ VN: {scheduler.currentTimeLocal}
-            </span>
+            <span style={{ color: 'var(--text-muted)' }}>Giờ VN: {scheduler.currentTimeLocal}</span>
           </div>
-          <span style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
-            Lần quét cuối: {scheduler.lastTickAt ? formatVietnamTime(scheduler.lastTickAt) : 'Chưa chạy'}
+          <span style={{ color: 'var(--text-muted)' }}>
+            Quét gần nhất: {scheduler.lastTickAt ? formatVietnamTime(scheduler.lastTickAt) : 'Chưa chạy'}
           </span>
         </div>
       )}
+
+      <div className="filter-pills" role="tablist" aria-label="Lọc nhanh trạng thái">
+        {[
+          { key: 'all', label: `Tất cả (${statusCounts.all ?? 0})` },
+          { key: 'scheduled', label: `Chờ gửi (${statusCounts.scheduled ?? 0})` },
+          { key: 'pending_approval', label: `Chờ duyệt (${statusCounts.pending_approval ?? 0})` },
+          { key: 'sent', label: `Đã gửi (${statusCounts.sent ?? 0})` },
+          { key: 'overdue', label: `Quá hạn (${statusCounts.overdue ?? 0})` },
+          { key: 'failed', label: `Gửi lỗi (${statusCounts.failed ?? 0})` },
+          { key: 'postponed', label: `Đã hoãn (${statusCounts.postponed ?? 0})` },
+          { key: 'cancelled', label: `Đã hủy (${statusCounts.cancelled ?? 0})` },
+        ].map((pill) => (
+          <button
+            key={pill.key}
+            type="button"
+            className={`filter-pill${statusFilter === pill.key ? ' active' : ''}`}
+            onClick={() => setStatusFilter(pill.key)}
+          >
+            {pill.label}
+          </button>
+        ))}
+      </div>
 
       <div
         className="card mb-16"
@@ -645,6 +736,18 @@ export function QueueFeature() {
                     >
                       {copiedId === lesson.id ? 'Đã copy!' : 'Copy tin'}
                     </button>
+
+                    {!isBusyThis && (
+                      <button
+                        className="btn btn-danger btn-sm"
+                        type="button"
+                        data-testid={`delete-lesson-${lesson.id}`}
+                        disabled={isAnyBusy || deleting}
+                        onClick={() => setDeleteDialog({ type: 'single', lesson })}
+                      >
+                        Xóa
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -875,6 +978,39 @@ export function QueueFeature() {
           })}
         </div>
       )}
+
+      <ConfirmModal
+        open={Boolean(deleteDialog)}
+        title={
+          deleteDialog?.type === 'single'
+            ? 'Xóa buổi học này?'
+            : deleteDialog?.type === 'completed'
+              ? 'Xóa các buổi đã xong?'
+              : 'Xóa toàn bộ lịch học?'
+        }
+        description={
+          deleteDialog?.type === 'single' ? (
+            <p style={{ margin: 0 }}>
+              Bạn chắc chắn muốn xóa buổi học lớp <strong>{deleteDialog.lesson.class_name ?? deleteDialog.lesson.class_id}</strong>{' '}
+              ngày <strong>{deleteDialog.lesson.lesson_date}</strong> (Ca {deleteDialog.lesson.slot_index})?
+            </p>
+          ) : deleteDialog?.type === 'completed' ? (
+            <p style={{ margin: 0 }}>
+              Xóa <strong>{completedCount}</strong> buổi ở trạng thái <strong>Đã gửi</strong> hoặc <strong>Đã hủy</strong>? Các buổi đang chờ gửi hoặc hoãn vẫn được giữ nguyên.
+            </p>
+          ) : (
+            <p style={{ margin: 0 }}>
+              Toàn bộ <strong>{lessons.length}</strong> buổi học trong hàng đợi sẽ bị xóa vĩnh viễn. Danh sách lớp học và mẫu tin vẫn được giữ nguyên.
+            </p>
+          )
+        }
+        confirmLabel={
+          deleteDialog?.type === 'all' ? 'Xác nhận xóa toàn bộ lịch' : 'Xác nhận xóa'
+        }
+        busy={deleting}
+        onCancel={() => setDeleteDialog(null)}
+        onConfirm={() => void handleConfirmDelete()}
+      />
     </section>
   );
 }

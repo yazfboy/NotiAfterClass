@@ -5,6 +5,8 @@ import type {
   ClassInput,
   ClassUpdateInput,
   HealthResponse,
+  SystemDataSummary,
+  SystemResetResult,
 } from '../../../shared/src/contracts.js';
 
 export class ApiError extends Error {
@@ -93,8 +95,46 @@ export const classesApi = {
       method: 'PUT',
       body: JSON.stringify(input),
     }),
+  remove: (id: number, force = false) =>
+    apiFetch<{ ok: boolean; id: number; deletedLessons?: number }>(
+      `/api/classes/${id}${force ? '?force=true' : ''}`,
+      {
+        method: 'DELETE',
+      },
+    ),
+  removeAll: () =>
+    apiFetch<{ ok: boolean; deletedClasses: number; deletedLessons: number }>('/api/classes', {
+      method: 'DELETE',
+    }),
+};
+
+export const lessonsApi = {
   remove: (id: number) =>
-    apiFetch<{ ok: boolean; id: number }>(`/api/classes/${id}`, {
+    apiFetch<{ ok: boolean; id: number }>(`/api/lessons/${id}`, {
+      method: 'DELETE',
+    }),
+  removeCompleted: () =>
+    apiFetch<{ ok: boolean; scope: 'completed'; deletedLessons: number }>(
+      '/api/lessons?scope=completed',
+      {
+        method: 'DELETE',
+      },
+    ),
+  removeAll: () =>
+    apiFetch<{ ok: boolean; scope: 'all'; deletedLessons: number }>('/api/lessons?scope=all', {
+      method: 'DELETE',
+    }),
+};
+
+export const systemApi = {
+  summary: () => apiFetch<{ summary: SystemDataSummary }>('/api/system/summary'),
+  reset: (options: { confirm: true; resetZaloProfile?: boolean }) =>
+    apiFetch<SystemResetResult>('/api/system/reset', {
+      method: 'POST',
+      body: JSON.stringify(options),
+    }),
+  clearLogs: () =>
+    apiFetch<{ ok: boolean; deletedLogs: number; deletedScreenshots: number }>('/api/zalo/logs', {
       method: 'DELETE',
     }),
 };

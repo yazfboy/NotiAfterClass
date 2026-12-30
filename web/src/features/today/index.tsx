@@ -7,7 +7,8 @@ import {
   type ZaloMode,
   type ZaloSessionStatus,
 } from '../../../../shared/src/contracts.js';
-import { ApiError, apiFetch, classesApi } from '../../core/api.js';
+import { ApiError, apiFetch, classesApi, lessonsApi } from '../../core/api.js';
+import { ConfirmModal } from '../../core/ConfirmModal.js';
 import { getDesktopBridge } from '../../core/desktopBridge.js';
 import { excelApi, type ExcelUploadResponse } from '../excel/api.js';
 
@@ -18,7 +19,10 @@ interface ExtendedZaloStatus extends ZaloSessionStatus {
 }
 
 interface TodayFeatureProps {
-  onNavigate: (tab: NavTab) => void;
+  onNavigate: (tab: NavTab, options?: { status?: string }) => void;
+  onOpenDataManager?: () => void;
+  onDataChanged?: (message: string) => void;
+  onModeChange?: (mode: ZaloMode) => void;
 }
 
 const LAST_EXCEL_PATH_KEY = 'nac_last_excel_path';
@@ -54,7 +58,12 @@ function getZaloBadge(state: ZaloConnectionState, mode: ZaloMode): { label: stri
   return { label: 'Chưa kết nối Zalo', className: 'badge badge-muted' };
 }
 
-export function TodayFeature({ onNavigate }: TodayFeatureProps) {
+export function TodayFeature({
+  onNavigate,
+  onOpenDataManager,
+  onDataChanged,
+  onModeChange,
+}: TodayFeatureProps) {
   const desktop = getDesktopBridge();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -65,6 +74,14 @@ export function TodayFeature({ onNavigate }: TodayFeatureProps) {
   const [banner, setBanner] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
 
   const [switchingMode, setSwitchingMode] = useState(false);
+  const [confirmDialog, setConfirmDialog] = useState<
+    | { type: 'real_mode' }
+    | { type: 'retry_lesson'; lesson: Lesson }
+    | { type: 'clear_done' }
+    | { type: 'clear_all_lessons' }
+    | null
+  >(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
   const [ticking, setTicking] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -126,14 +143,19 @@ export function TodayFeature({ onNavigate }: TodayFeatureProps) {
     let scheduled = 0;
     let pendingApproval = 0;
     let sent = 0;
+    let completed = 0;
     let attention = 0;
     for (const l of lessons) {
       if (l.status === 'scheduled' || l.status === 'sending') scheduled += 1;
       else if (l.status === 'pending_approval') pendingApproval += 1;
-      else if (l.status === 'sent') sent += 1;
-      else if (l.status === 'overdue' || l.status === 'failed') attention += 1;
+      else if (l.status === 'sent') {
+        sent += 1;
+        completed += 1;
+      } else if (l.status === 'cancelled') {
+        completed += 1;
+      } else if (l.status === 'overdue' || l.status === 'failed') attention += 1;
     }
-    return { scheduled, pendingApproval, sent, attention };
+    return { scheduled, pendingApproval, sent, completed, attention };
   }, [lessons]);
 
   const actionItems = useMemo(() => {
@@ -150,14 +172,7 @@ export function TodayFeature({ onNavigate }: TodayFeatureProps) {
       .slice(0, 6);
   }, [lessons]);
 
-  async function handleSwitchMode(targetMode: 'dry-run' | 'real') {
-    if (!zaloStatus || zaloStatus.mode === targetMode) return;
-    if (targetMode === 'real') {
-      const ok = window.confirm(
-        'Chuyển sang chế độ GỬI ZALO THẬT?\n\nKhi bật chế độ này, các buổi đến hạn sẽ gửi thật vào đúng nhóm Zalo đã cấu hình. Bạn nên quét QR và gửi thử nhóm Test trước khi bật tự gửi.',
-      );
-      if (!ok) return;
-    }
+  async function executeSwitchMode(targetMode: 'dry-run' | 'real') {
     setSwitchingMode(true);
     setBanner(null);
     try {
@@ -166,6 +181,7 @@ export function TodayFeature({ onNavigate }: TodayFeatureProps) {
         body: JSON.stringify({ mode: targetMode }),
       });
       setZaloStatus(res.status);
+      onModeChange?.(res.mode);
       setBanner({
         type: 'success',
         text:
@@ -181,6 +197,15 @@ export function TodayFeature({ onNavigate }: TodayFeatureProps) {
     } finally {
       setSwitchingMode(false);
     }
+  }
+
+  async function handleSwitchMode(targetMode: 'dry-run' | 'real') {
+    if (!zaloStatus || zaloStatus.mode === targetMode) return;
+    if (targetMode === 'real') {
+      setConfirmDialog({ type: 'real_mode' });
+      return;
+    }
+    await executeSwitchMode(targetMode);
   }
 
   async function handleTickNow() {
@@ -270,11 +295,7 @@ export function TodayFeature({ onNavigate }: TodayFeatureProps) {
     await uploadExcelFile(file, res.path);
   }
 
-  async function handleLessonAction(lesson: Lesson, action: 'send' | 'approve' | 'postpone' | 'retry') {
-    if (action === 'retry' || lesson.status === 'overdue') {
-      const ok = window.confirm(`Buổi học lớp ${lesson.class_name ?? ''} ngày ${lesson.lesson_date} đã quá hạn hoặc lỗi. Gửi lại ngay?`);
-      if (!ok) return;
-    }
+  async function executeLessonAction(lesson: Lesson, action: 'send' | 'approve' | 'postpone' | 'retry') {
     setBusyLessonId(lesson.id);
     setBanner(null);
     try {
@@ -298,6 +319,46 @@ export function TodayFeature({ onNavigate }: TodayFeatureProps) {
       });
     } finally {
       setBusyLessonId(null);
+    }
+  }
+
+  async function handleLessonAction(lesson: Lesson, action: 'send' | 'approve' | 'postpone' | 'retry') {
+    if (action === 'retry' || lesson.status === 'overdue') {
+      setConfirmDialog({ type: 'retry_lesson', lesson });
+      return;
+    }
+    await executeLessonAction(lesson, action);
+  }
+
+  async function handleConfirmDialogSubmit() {
+    if (!confirmDialog) return;
+    setConfirmBusy(true);
+    try {
+      if (confirmDialog.type === 'real_mode') {
+        await executeSwitchMode('real');
+      } else if (confirmDialog.type === 'retry_lesson') {
+        await executeLessonAction(confirmDialog.lesson, 'retry');
+      } else if (confirmDialog.type === 'clear_done') {
+        const res = await lessonsApi.removeCompleted();
+        const msg = `Đã xóa ${res.deletedLessons} buổi học đã hoàn tất / đã hủy.`;
+        setBanner({ type: 'success', text: msg });
+        onDataChanged?.(msg);
+        await loadAll();
+      } else if (confirmDialog.type === 'clear_all_lessons') {
+        const res = await lessonsApi.removeAll();
+        const msg = `Đã xóa toàn bộ ${res.deletedLessons} buổi học trong lịch.`;
+        setBanner({ type: 'success', text: msg });
+        onDataChanged?.(msg);
+        await loadAll();
+      }
+    } catch (err) {
+      setBanner({
+        type: 'error',
+        text: err instanceof ApiError ? err.message : 'Thao tác thất bại.',
+      });
+    } finally {
+      setConfirmBusy(false);
+      setConfirmDialog(null);
     }
   }
 
@@ -427,26 +488,42 @@ export function TodayFeature({ onNavigate }: TodayFeatureProps) {
         </section>
       )}
 
-      {/* Summary counters */}
+      {/* Summary counters (clickable shortcuts into filtered Queue) */}
       <section className="today-stats-grid" aria-label="Thống kê nhanh">
-        <div className="card today-stat">
+        <button
+          type="button"
+          className="card today-stat today-stat-btn"
+          onClick={() => onNavigate('queue', { status: 'scheduled' })}
+        >
           <span className="today-stat-label">Chờ gửi tự động</span>
           <strong className="today-stat-value" style={{ color: 'var(--primary)' }}>{counts.scheduled}</strong>
-        </div>
-        <div className="card today-stat">
+        </button>
+        <button
+          type="button"
+          className="card today-stat today-stat-btn"
+          onClick={() => onNavigate('queue', { status: 'pending_approval' })}
+        >
           <span className="today-stat-label">Chờ bạn duyệt</span>
           <strong className="today-stat-value" style={{ color: 'var(--warning)' }}>{counts.pendingApproval}</strong>
-        </div>
-        <div className="card today-stat">
+        </button>
+        <button
+          type="button"
+          className="card today-stat today-stat-btn"
+          onClick={() => onNavigate('queue', { status: 'sent' })}
+        >
           <span className="today-stat-label">Đã gửi thành công</span>
           <strong className="today-stat-value" style={{ color: 'var(--success)' }}>{counts.sent}</strong>
-        </div>
-        <div className="card today-stat">
+        </button>
+        <button
+          type="button"
+          className="card today-stat today-stat-btn"
+          onClick={() => onNavigate('queue', { status: 'overdue' })}
+        >
           <span className="today-stat-label">Quá hạn / Cần xem</span>
           <strong className="today-stat-value" style={{ color: counts.attention > 0 ? 'var(--danger)' : 'var(--text-muted)' }}>
             {counts.attention}
           </strong>
-        </div>
+        </button>
       </section>
 
       {/* Drag-and-drop 1-click Excel import */}
@@ -631,6 +708,43 @@ export function TodayFeature({ onNavigate }: TodayFeatureProps) {
         )}
       </section>
 
+      {/* Quick data cleanup controls */}
+      <section className="card today-cleanup-card" data-testid="today-cleanup-card">
+        <div>
+          <strong style={{ fontSize: '0.94rem' }}>Quản lý dữ liệu nhanh</strong>
+          <p style={{ margin: '2px 0 0', fontSize: '0.82rem', color: 'var(--text-muted)' }}>
+            Dọn lịch cũ hoặc đặt lại ứng dụng về trạng thái ban đầu (luôn hỏi xác nhận trước).
+          </p>
+        </div>
+        <div className="today-cleanup-actions">
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={counts.completed === 0 || confirmBusy}
+            onClick={() => setConfirmDialog({ type: 'clear_done' })}
+          >
+            Xóa buổi đã xong ({counts.completed})
+          </button>
+          <button
+            type="button"
+            className="btn btn-danger btn-sm"
+            disabled={lessons.length === 0 || confirmBusy}
+            onClick={() => setConfirmDialog({ type: 'clear_all_lessons' })}
+          >
+            Xóa toàn bộ lịch
+          </button>
+          {onOpenDataManager && (
+            <button
+              type="button"
+              className="btn btn-danger-solid btn-sm"
+              onClick={onOpenDataManager}
+            >
+              Reset app về như mới
+            </button>
+          )}
+        </div>
+      </section>
+
       {/* Desktop utilities */}
       {desktop && (
         <section className="card today-desktop-bar" data-testid="today-desktop-bar">
@@ -651,6 +765,50 @@ export function TodayFeature({ onNavigate }: TodayFeatureProps) {
           </button>
         </section>
       )}
+
+      <ConfirmModal
+        open={Boolean(confirmDialog)}
+        title={
+          confirmDialog?.type === 'real_mode'
+            ? 'Chuyển sang Gửi Zalo thật?'
+            : confirmDialog?.type === 'retry_lesson'
+              ? 'Gửi lại buổi học này?'
+              : confirmDialog?.type === 'clear_done'
+                ? 'Xóa các buổi đã xong?'
+                : 'Xóa toàn bộ lịch học?'
+        }
+        description={
+          confirmDialog?.type === 'real_mode' ? (
+            <p style={{ margin: 0 }}>
+              Khi bật chế độ này, các buổi đến hạn sẽ gửi thật vào đúng nhóm Zalo đã cấu hình. Bạn nên quét QR và gửi thử nhóm Test trước khi bật tự gửi.
+            </p>
+          ) : confirmDialog?.type === 'retry_lesson' ? (
+            <p style={{ margin: 0 }}>
+              Buổi học lớp <strong>{confirmDialog.lesson.class_name ?? ''}</strong> ngày{' '}
+              <strong>{confirmDialog.lesson.lesson_date}</strong> đã quá hạn hoặc lỗi. Gửi lại ngay?
+            </p>
+          ) : confirmDialog?.type === 'clear_done' ? (
+            <p style={{ margin: 0 }}>
+              Xóa <strong>{counts.completed}</strong> buổi học ở trạng thái Đã gửi / Đã hủy?
+            </p>
+          ) : (
+            <p style={{ margin: 0 }}>
+              Toàn bộ <strong>{lessons.length}</strong> buổi học trong hàng đợi sẽ bị xóa vĩnh viễn. Danh sách lớp vẫn giữ nguyên.
+            </p>
+          )
+        }
+        confirmLabel={
+          confirmDialog?.type === 'real_mode'
+            ? 'Bật Zalo thật'
+            : confirmDialog?.type === 'retry_lesson'
+              ? 'Gửi lại ngay'
+              : 'Xác nhận xóa'
+        }
+        danger={confirmDialog?.type !== 'real_mode' && confirmDialog?.type !== 'retry_lesson'}
+        busy={confirmBusy}
+        onCancel={() => setConfirmDialog(null)}
+        onConfirm={() => void handleConfirmDialogSubmit()}
+      />
     </div>
   );
 }

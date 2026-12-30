@@ -131,7 +131,40 @@ export function createDefaultZaloSender(mode: ZaloMode, now: () => Date = () => 
   return sender;
 }
 
-export function createZaloModule(ctx: AppContext): ModuleDefinition {
+export function clearScreenshotFiles(screenshotsDir: string): number {
+  if (!fs.existsSync(screenshotsDir)) {
+    return 0;
+  }
+  let removed = 0;
+  try {
+    const entries = fs.readdirSync(screenshotsDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const fullPath = path.join(screenshotsDir, entry.name);
+      try {
+        fs.unlinkSync(fullPath);
+        removed += 1;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | undefined)?.code;
+        if (code !== 'ENOENT' && code !== 'EBUSY') {
+          throw err;
+        }
+      }
+    }
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (code !== 'ENOENT' && code !== 'EBUSY') {
+      throw err;
+    }
+  }
+  return removed;
+}
+
+export interface ZaloModuleDefinition extends ModuleDefinition {
+  resetSession(clearProfile: boolean): Promise<boolean>;
+}
+
+export function createZaloModule(ctx: AppContext): ZaloModuleDefinition {
   const router = Router();
   const externalFakeUrl = process.env.FAKE_ZALO_URL?.trim() || null;
 
@@ -668,12 +701,58 @@ export function createZaloModule(ctx: AppContext): ModuleDefinition {
     }
   });
 
+  router.delete('/logs', (_req, res) => {
+    const deletedLogs = Number(ctx.db.prepare('DELETE FROM send_logs').run().changes);
+    const deletedScreenshots = clearScreenshotFiles(ctx.screenshotsDir);
+    res.status(200).json({ ok: true, deletedLogs, deletedScreenshots });
+  });
+
   router.all('/{*splat}', (_req, _res, next) => {
     next(new HttpError(404, 'Không tìm thấy endpoint Zalo.', 'NOT_FOUND'));
   });
 
   return {
     router,
+    async resetSession(clearProfile: boolean): Promise<boolean> {
+      if (!clearProfile) {
+        return false;
+      }
+      const prevSender = ctx.zaloSender;
+      if (prevSender.close) {
+        try {
+          await prevSender.close();
+        } catch (err) {
+          ctx.logger.warn('Failed closing Zalo sender during session reset', {
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+
+      let profileCleared = false;
+      try {
+        if (fs.existsSync(ctx.config.zaloProfileDir)) {
+          fs.rmSync(ctx.config.zaloProfileDir, { recursive: true, force: true });
+        }
+        profileCleared = true;
+      } catch (err) {
+        ctx.logger.warn('Could not fully remove Zalo profile directory', {
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
+
+      if (ctx.config.desktopMode) {
+        currentMode = 'dry-run';
+        ctx.config.zaloMode = 'dry-run';
+        if (ownedFakeServer) {
+          const srv = ownedFakeServer;
+          ownedFakeServer = null;
+          await srv.close().catch(() => {});
+        }
+      }
+
+      ctx.setZaloSender(instantiateSender(currentMode));
+      return profileCleared;
+    },
     async start() {
       if (currentMode === 'fake' && !externalFakeUrl && !ownedFakeServer) {
         ownedFakeServer = await createFakeZaloServer({ port: 0, host: '127.0.0.1' });

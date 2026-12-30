@@ -245,12 +245,68 @@ export function createClassesRouter(db: DatabaseSync, now: () => Date): Router {
   router.put('/:id', handleUpdate);
   router.patch('/:id', handleUpdate);
 
+  router.delete('/', (_req: Request, res: Response) => {
+    const sendingRow = db
+      .prepare("SELECT COUNT(*) AS cnt FROM lessons WHERE status = 'sending'")
+      .get() as { cnt: number };
+    if (sendingRow.cnt > 0) {
+      throw new HttpError(
+        409,
+        'Đang có buổi học trong quá trình gửi. Vui lòng đợi gửi xong rồi thử lại.',
+        'SEND_IN_PROGRESS',
+      );
+    }
+
+    let deletedLessons = 0;
+    let deletedClasses = 0;
+    db.exec('BEGIN');
+    try {
+      deletedLessons = Number(db.prepare('DELETE FROM lessons').run().changes);
+      deletedClasses = Number(db.prepare('DELETE FROM classes').run().changes);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+
+    res.status(200).json({ ok: true, deletedClasses, deletedLessons });
+  });
+
   router.delete('/:id', (req: Request, res: Response) => {
     const id = parseId(String(req.params.id));
     const existing = getClassById(db, id);
     if (!existing) {
       throw new HttpError(404, 'Không tìm thấy lớp học.', 'CLASS_NOT_FOUND');
     }
+    const force = String(req.query.force ?? '').toLowerCase() === 'true';
+
+    if (force) {
+      const sendingRow = db
+        .prepare("SELECT COUNT(*) AS cnt FROM lessons WHERE class_id = ? AND status = 'sending'")
+        .get(id) as { cnt: number };
+      if (sendingRow.cnt > 0) {
+        throw new HttpError(
+          409,
+          'Lớp này đang có buổi học trong quá trình gửi. Vui lòng đợi gửi xong.',
+          'SEND_IN_PROGRESS',
+        );
+      }
+
+      let deletedLessons = 0;
+      db.exec('BEGIN');
+      try {
+        deletedLessons = Number(db.prepare('DELETE FROM lessons WHERE class_id = ?').run(id).changes);
+        db.prepare('DELETE FROM classes WHERE id = ?').run(id);
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+
+      res.status(200).json({ ok: true, id, deletedLessons });
+      return;
+    }
+
     try {
       db.prepare('DELETE FROM classes WHERE id = ?').run(id);
       res.status(200).json({ ok: true, id });

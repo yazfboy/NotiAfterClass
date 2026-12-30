@@ -4,6 +4,7 @@ import {
   type ClassConfig,
 } from '../../../shared/src/contracts.js';
 import { ApiError, classesApi } from './api.js';
+import { ConfirmModal } from './ConfirmModal.js';
 
 interface ClassFormState {
   name: string;
@@ -23,6 +24,12 @@ const EMPTY_FORM: ClassFormState = {
   active: true,
 };
 
+type DeleteDialogState =
+  | { type: 'single'; item: ClassConfig }
+  | { type: 'force_single'; item: ClassConfig }
+  | { type: 'all' }
+  | null;
+
 export function ClassesView() {
   const [classes, setClasses] = useState<ClassConfig[]>([]);
   const [loading, setLoading] = useState(true);
@@ -32,6 +39,8 @@ export function ClassesView() {
   const [editingId, setEditingId] = useState<number | null>(null);
   const [form, setForm] = useState<ClassFormState>(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
+  const [deleteDialog, setDeleteDialog] = useState<DeleteDialogState>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const loadClasses = useCallback(async () => {
     setLoading(true);
@@ -124,18 +133,49 @@ export function ClassesView() {
     }
   }
 
-  async function handleDelete(item: ClassConfig) {
-    if (!window.confirm(`Bạn chắc chắn muốn xóa lớp "${item.name}"?`)) {
-      return;
-    }
+  function handleDelete(item: ClassConfig) {
+    setDeleteDialog({ type: 'single', item });
+  }
+
+  async function handleConfirmDelete() {
+    if (!deleteDialog) return;
+    setDeleting(true);
     setError(null);
     setSuccess(null);
     try {
-      await classesApi.remove(item.id);
-      setClasses((prev) => prev.filter((row) => row.id !== item.id));
-      setSuccess(`Đã xóa lớp "${item.name}".`);
+      if (deleteDialog.type === 'single') {
+        await classesApi.remove(deleteDialog.item.id);
+        setClasses((prev) => prev.filter((row) => row.id !== deleteDialog.item.id));
+        setSuccess(`Đã xóa lớp "${deleteDialog.item.name}".`);
+        setDeleteDialog(null);
+      } else if (deleteDialog.type === 'force_single') {
+        const res = await classesApi.remove(deleteDialog.item.id, true);
+        setClasses((prev) => prev.filter((row) => row.id !== deleteDialog.item.id));
+        setSuccess(
+          `Đã xóa lớp "${deleteDialog.item.name}" cùng ${res.deletedLessons ?? 0} buổi học liên kết.`,
+        );
+        setDeleteDialog(null);
+      } else if (deleteDialog.type === 'all') {
+        const res = await classesApi.removeAll();
+        setClasses([]);
+        setSuccess(
+          `Đã xóa toàn bộ ${res.deletedClasses} lớp học (và ${res.deletedLessons} buổi học liên kết).`,
+        );
+        setDeleteDialog(null);
+      }
     } catch (err) {
+      if (
+        deleteDialog.type === 'single' &&
+        err instanceof ApiError &&
+        err.code === 'CLASS_HAS_LESSONS'
+      ) {
+        setDeleteDialog({ type: 'force_single', item: deleteDialog.item });
+        return;
+      }
+      setDeleteDialog(null);
       setError(err instanceof ApiError ? err.message : 'Không thể xóa lớp học.');
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -145,12 +185,25 @@ export function ClassesView() {
         <div>
           <h2 className="page-title">Quản lý lớp học &amp; nhóm Zalo</h2>
           <p className="page-desc">
-            Ánh xạ chính xác từng lớp với đúng tên nhóm Zalo, giờ kết thúc mặc định và chế độ duyệt gửi.
+            Gắn mỗi lớp với đúng tên nhóm Zalo và giờ kết thúc mặc định.
           </p>
         </div>
-        <button className="btn btn-primary" type="button" onClick={openCreate}>
-          + Thêm lớp học
-        </button>
+        <div className="page-header-actions">
+          {classes.length > 0 && (
+            <button
+              className="btn btn-danger"
+              type="button"
+              data-testid="clear-all-classes-btn"
+              disabled={deleting}
+              onClick={() => setDeleteDialog({ type: 'all' })}
+            >
+              Xóa toàn bộ lớp
+            </button>
+          )}
+          <button className="btn btn-primary" type="button" onClick={openCreate}>
+            + Thêm lớp học
+          </button>
+        </div>
       </div>
 
       {error && (
@@ -328,6 +381,44 @@ export function ClassesView() {
           </div>
         )}
       </div>
+
+      <ConfirmModal
+        open={Boolean(deleteDialog)}
+        title={
+          deleteDialog?.type === 'single'
+            ? `Xóa lớp "${deleteDialog.item.name}"?`
+            : deleteDialog?.type === 'force_single'
+              ? `Xóa luôn lớp "${deleteDialog.item.name}" và lịch học?`
+              : 'Xóa toàn bộ lớp học?'
+        }
+        description={
+          deleteDialog?.type === 'single' ? (
+            <p style={{ margin: 0 }}>
+              Bạn chắc chắn muốn xóa lớp <strong>{deleteDialog.item.name}</strong> (nhóm{' '}
+              <strong>{deleteDialog.item.zalo_group_name}</strong>)?
+            </p>
+          ) : deleteDialog?.type === 'force_single' ? (
+            <p style={{ margin: 0 }}>
+              Lớp <strong>{deleteDialog.item.name}</strong> hiện đang có buổi học liên kết. Bạn có muốn xóa lớp này{' '}
+              <strong>cùng toàn bộ buổi học của lớp</strong> không?
+            </p>
+          ) : (
+            <p style={{ margin: 0 }}>
+              Toàn bộ <strong>{classes.length}</strong> lớp học, cùng tất cả buổi học và mẫu tin riêng gắn với lớp sẽ bị xóa vĩnh viễn. Không thể hoàn tác!
+            </p>
+          )
+        }
+        confirmLabel={
+          deleteDialog?.type === 'force_single'
+            ? 'Xóa lớp & lịch học'
+            : deleteDialog?.type === 'all'
+              ? 'Xác nhận xóa toàn bộ lớp'
+              : 'Xác nhận xóa'
+        }
+        busy={deleting}
+        onCancel={() => setDeleteDialog(null)}
+        onConfirm={() => void handleConfirmDelete()}
+      />
     </section>
   );
 }

@@ -6,7 +6,8 @@ import type {
   ZaloMode,
   ZaloSessionStatus,
 } from '../../../../shared/src/contracts.js';
-import { ApiError, apiFetch, classesApi, notifyUnauthorized } from '../../core/api.js';
+import { ApiError, apiFetch, classesApi, notifyUnauthorized, systemApi } from '../../core/api.js';
+import { ConfirmModal } from '../../core/ConfirmModal.js';
 
 interface ExtendedZaloStatus extends ZaloSessionStatus {
   hasProfile?: boolean;
@@ -72,7 +73,11 @@ function formatVnDateTime(iso: string | null | undefined): string {
   }).format(d);
 }
 
-export function ZaloFeature() {
+export interface ZaloFeatureProps {
+  onModeChange?: (mode: ZaloMode) => void;
+}
+
+export function ZaloFeature({ onModeChange }: ZaloFeatureProps) {
   const [status, setStatus] = useState<ExtendedZaloStatus | null>(null);
   const [statusLoading, setStatusLoading] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
@@ -106,6 +111,8 @@ export function ZaloFeature() {
   const [filterStatus, setFilterStatus] = useState('');
   const [filterType, setFilterType] = useState('');
   const [filterMode, setFilterMode] = useState('');
+  const [confirmDialog, setConfirmDialog] = useState<'real_mode' | 'clear_logs' | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   // Screenshot modal
   const [modalImage, setModalImage] = useState<{ url: string; title: string } | null>(null);
@@ -346,14 +353,7 @@ export function ZaloFeature() {
     }
   }
 
-  async function handleSwitchMode(targetMode: 'dry-run' | 'real') {
-    if (!status || status.mode === targetMode) return;
-    if (targetMode === 'real') {
-      const ok = window.confirm(
-        'Chuyển sang chế độ Zalo Web thật?\n\nHệ thống sẽ mở trình duyệt thật để đăng nhập chat.zalo.me. Bạn nên quét QR và gửi thử nhóm Test trước khi bật cho các lớp thật.',
-      );
-      if (!ok) return;
-    }
+  async function executeSwitchMode(targetMode: 'dry-run' | 'real') {
     setBanner(null);
     setStatusError(null);
     try {
@@ -362,6 +362,7 @@ export function ZaloFeature() {
         body: JSON.stringify({ mode: targetMode }),
       });
       setStatus(data.status);
+      onModeChange?.(data.mode);
       setQrDataUrl(null);
       setBanner({
         type: 'success',
@@ -372,6 +373,37 @@ export function ZaloFeature() {
       });
     } catch (err) {
       setStatusError(err instanceof ApiError ? err.message : 'Không thể chuyển chế độ Zalo.');
+    }
+  }
+
+  async function handleSwitchMode(targetMode: 'dry-run' | 'real') {
+    if (!status || status.mode === targetMode) return;
+    if (targetMode === 'real') {
+      setConfirmDialog('real_mode');
+      return;
+    }
+    await executeSwitchMode(targetMode);
+  }
+
+  async function handleConfirmDialogSubmit() {
+    if (!confirmDialog) return;
+    setConfirmBusy(true);
+    try {
+      if (confirmDialog === 'real_mode') {
+        await executeSwitchMode('real');
+      } else if (confirmDialog === 'clear_logs') {
+        const res = await systemApi.clearLogs();
+        setLogs([]);
+        setBanner({
+          type: 'success',
+          text: `Đã xóa ${res.deletedLogs} dòng nhật ký và ${res.deletedScreenshots} ảnh chụp lỗi.`,
+        });
+      }
+    } catch (err) {
+      setStatusError(err instanceof ApiError ? err.message : 'Thao tác thất bại.');
+    } finally {
+      setConfirmBusy(false);
+      setConfirmDialog(null);
     }
   }
 
@@ -601,7 +633,7 @@ export function ZaloFeature() {
         <section className="card" data-testid="zalo-test-send-card">
           <h3 style={{ margin: '0 0 6px', fontSize: '1.05rem' }}>Gửi thử vào nhóm Test</h3>
           <p style={{ margin: '0 0 14px', fontSize: '0.86rem', color: 'var(--text-muted)' }}>
-            Kiểm tra khớp tên nhóm Zalo chính xác tuyệt đối. Thao tác này <strong>không sửa bảng buổi học (lessons)</strong> và luôn ghi cờ <code>is_test = true</code> trong nhật ký.
+            Kiểm tra khớp tên nhóm Zalo chính xác trước khi gửi thật. Thao tác này <strong>không ảnh hưởng</strong> đến lịch học của các lớp.
           </p>
 
           <form onSubmit={handleTestSend} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -688,12 +720,25 @@ export function ZaloFeature() {
       <section className="card" data-testid="zalo-logs-card">
         <div className="page-header" style={{ marginBottom: 14 }}>
           <div>
-            <h3 style={{ margin: 0, fontSize: '1.05rem' }}>Nhật ký gửi (send_logs)</h3>
+            <h3 style={{ margin: 0, fontSize: '1.05rem' }}>Nhật ký gửi</h3>
             <p style={{ margin: '2px 0 0', fontSize: '0.84rem', color: 'var(--text-muted)' }}>
-              Theo dõi mọi lần gửi tự động, gửi tay và gửi thử theo lớp học hoặc trạng thái.
+              Lịch sử các lần gửi tự động, gửi tay và gửi thử.
             </p>
           </div>
-          <span className="badge badge-muted">{logs.length} bản ghi</span>
+          <div className="page-header-actions">
+            <span className="badge badge-muted">{logs.length} bản ghi</span>
+            {logs.length > 0 && (
+              <button
+                type="button"
+                className="btn btn-danger btn-sm"
+                data-testid="clear-logs-btn"
+                disabled={confirmBusy}
+                onClick={() => setConfirmDialog('clear_logs')}
+              >
+                Xóa nhật ký
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="zalo-filter-bar">
@@ -903,6 +948,27 @@ export function ZaloFeature() {
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        open={Boolean(confirmDialog)}
+        title={confirmDialog === 'real_mode' ? 'Chuyển sang Zalo Web thật?' : 'Xóa toàn bộ nhật ký gửi?'}
+        description={
+          confirmDialog === 'real_mode' ? (
+            <p style={{ margin: 0 }}>
+              Hệ thống sẽ mở trình duyệt thật để đăng nhập <strong>chat.zalo.me</strong>. Bạn nên quét QR và gửi thử nhóm Test trước khi bật cho các lớp thật.
+            </p>
+          ) : (
+            <p style={{ margin: 0 }}>
+              Xóa toàn bộ <strong>{logs.length}</strong> dòng nhật ký và ảnh chụp lỗi đính kèm? Lịch học và lớp học không bị ảnh hưởng.
+            </p>
+          )
+        }
+        confirmLabel={confirmDialog === 'real_mode' ? 'Chuyển sang Zalo thật' : 'Xác nhận xóa'}
+        danger={confirmDialog === 'clear_logs'}
+        busy={confirmBusy}
+        onCancel={() => setConfirmDialog(null)}
+        onConfirm={() => void handleConfirmDialogSubmit()}
+      />
     </div>
   );
 }

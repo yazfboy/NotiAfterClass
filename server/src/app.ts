@@ -15,6 +15,7 @@ import type { AppContext, ModuleDefinition } from './core/context.js';
 import { openDatabase } from './core/db.js';
 import { createErrorHandler } from './core/errors.js';
 import { createLogger } from './core/logger.js';
+import { createMaintenanceRouter } from './core/maintenance.js';
 import { createExcelModule } from './modules/excel/index.js';
 import { createLessonsModule } from './modules/lessons/index.js';
 import { createSchedulerModule } from './modules/scheduler/index.js';
@@ -111,6 +112,10 @@ export function createApp(options: AppOptions = {}): AppInstance {
   app.use('/api/templates', templatesModule.router);
   app.use('/api/scheduler', schedulerModule.router);
   app.use('/api/zalo', zaloModule.router);
+  app.use(
+    '/api/system',
+    createMaintenanceRouter(context, { resetZaloSession: zaloModule.resetSession }),
+  );
 
   // Unknown API route returns JSON 404 (never falls through to SPA HTML)
   app.use('/api', (_req, res) => {

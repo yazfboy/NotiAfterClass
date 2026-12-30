@@ -198,3 +198,26 @@ export interface ApiErrorResponse {
   code?: string;
   details?: unknown;
 }
+
+export interface SystemDataSummary {
+  classes: number;
+  lessons: number;
+  completedLessons: number;
+  pendingLessons: number;
+  templates: number;
+  presets: number;
+  logs: number;
+}
+
+export interface SystemResetResult {
+  ok: true;
+  cleared: {
+    classes: number;
+    lessons: number;
+    templates: number;
+    presets: number;
+    logs: number;
+    screenshots: number;
+    zaloProfileCleared: boolean;
+  };
+}
