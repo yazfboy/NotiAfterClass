@@ -10,6 +10,7 @@ import type {
   ZaloTestSendInput,
 } from '../../../../shared/src/contracts.js';
 import type { Logger } from '../../core/logger.js';
+import { resolveBrowserLaunchOptions } from './browserLauncher.js';
 import {
   captureLocatorPngDataUrl,
   createAsyncMutex,
@@ -26,8 +27,15 @@ export interface RealZaloSenderOptions {
 }
 
 const DEFAULT_ZALO_REAL_URL = 'https://chat.zalo.me';
+const DEFAULT_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
 
 const QR_SELECTORS = [
+  '.qr-container svg',
+  '.qrcode svg',
+  '[class*="qr-container"] svg',
+  '[class*="qrcode"] svg',
+  '.qr-container',
   '.qrcode img',
   '[class*="qrcode"] canvas',
   '[class*="qrcode"] img',
@@ -36,6 +44,28 @@ const QR_SELECTORS = [
   'img[alt*="QR" i]',
   '[data-testid="qr-code"]',
 ];
+
+const QR_EXPIRED_SELECTORS = [
+  '.qrcode-expired a',
+  '.qrcode-expired button',
+];
+
+function isOnZaloOrigin(currentUrl: string, targetUrl: string): boolean {
+  if (!currentUrl || currentUrl === 'about:blank') return false;
+  if (currentUrl.startsWith(targetUrl)) return true;
+  try {
+    const cur = new URL(currentUrl);
+    const tgt = new URL(targetUrl);
+    if (cur.origin === tgt.origin) return true;
+    const isTargetZalo = tgt.hostname === 'chat.zalo.me' || tgt.hostname.endsWith('.zalo.me');
+    if (isTargetZalo && (cur.hostname === 'chat.zalo.me' || cur.hostname === 'id.zalo.me')) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
 
 const CONNECTED_SELECTORS = [
   '#contact-search-input',
@@ -163,17 +193,32 @@ export function createRealZaloSender(options: RealZaloSenderOptions): ZaloSender
   const mutex = createAsyncMutex();
 
   let persistentContext: BrowserContext | null = null;
+  let interactiveContext: BrowserContext | null = null;
   let closed = false;
 
+  async function closeHeadlessContext(): Promise<void> {
+    if (persistentContext) {
+      const ctx = persistentContext;
+      persistentContext = null;
+      await ctx.close().catch(() => {});
+    }
+  }
+
   async function ensurePersistentContext(): Promise<BrowserContext> {
+    if (interactiveContext) {
+      return interactiveContext;
+    }
     if (persistentContext) {
       return persistentContext;
     }
     fs.mkdirSync(options.profileDir, { recursive: true });
+    const resolved = resolveBrowserLaunchOptions();
     const ctx = await chromium.launchPersistentContext(options.profileDir, {
       headless,
       viewport: { width: 1280, height: 800 },
+      userAgent: DEFAULT_USER_AGENT,
       args: ['--no-sandbox', '--disable-dev-shm-usage'],
+      ...(resolved.executablePath ? { executablePath: resolved.executablePath } : {}),
     });
     ctx.on('close', () => {
       if (persistentContext === ctx) {
@@ -192,7 +237,7 @@ export function createRealZaloSender(options: RealZaloSenderOptions): ZaloSender
       const context = await ensurePersistentContext();
       const existingPages = context.pages();
       const page = existingPages[0] ?? (await context.newPage());
-      if (!page.url().startsWith(zaloUrl)) {
+      if (!isOnZaloOrigin(page.url(), zaloUrl)) {
         await page.goto(zaloUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
       }
       return fn(page);
@@ -440,7 +485,14 @@ export function createRealZaloSender(options: RealZaloSenderOptions): ZaloSender
     async getQrCode(): Promise<ZaloQrResult> {
       try {
         return await withPage(async (page) => {
-          const { state, qrLocator } = await waitForConnectionState(page, 15_000);
+          // Auto-refresh expired QR code if present
+          const expiredBtn = await findFirstVisible(page, QR_EXPIRED_SELECTORS);
+          if (expiredBtn) {
+            await expiredBtn.click().catch(() => {});
+            await page.waitForTimeout(1_200);
+          }
+
+          const { state, qrLocator } = await waitForConnectionState(page, 25_000);
           if (state === 'connected') {
             return {
               state: 'connected',
@@ -453,12 +505,18 @@ export function createRealZaloSender(options: RealZaloSenderOptions): ZaloSender
             return {
               state,
               qr_data_url: null,
-              message: 'Không tìm thấy mã QR trên trang Zalo Web. Vui lòng thử lại.',
+              message: 'Không tìm thấy mã QR trên trang Zalo Web. Vui lòng thử lại hoặc bấm "Mở cửa sổ Zalo Web".',
               updated_at: options.now().toISOString(),
             };
           }
 
-          const qrDataUrl = await captureLocatorPngDataUrl(qrLocator);
+          // Prefer capturing the outer .qr-container for clean white border if available
+          const containerLoc = page.locator('.qr-container').first();
+          const targetLoc = (await containerLoc.isVisible({ timeout: 250 }).catch(() => false))
+            ? containerLoc
+            : qrLocator;
+
+          const qrDataUrl = await captureLocatorPngDataUrl(targetLoc);
           return {
             state: 'qr_required',
             qr_data_url: qrDataUrl,
@@ -477,12 +535,53 @@ export function createRealZaloSender(options: RealZaloSenderOptions): ZaloSender
       }
     },
 
+    async openLoginWindow(): Promise<{ ok: boolean; message: string }> {
+      return mutex.runExclusive(async () => {
+        if (closed) {
+          return { ok: false, message: 'Trình gửi Zalo đã đóng.' };
+        }
+        if (interactiveContext) {
+          const pages = interactiveContext.pages();
+          const page = pages[0] ?? (await interactiveContext.newPage());
+          await page.bringToFront().catch(() => {});
+          if (!isOnZaloOrigin(page.url(), zaloUrl)) {
+            await page.goto(zaloUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
+          }
+          return { ok: true, message: 'Đã đưa cửa sổ Zalo Web lên trước.' };
+        }
+
+        await closeHeadlessContext();
+        fs.mkdirSync(options.profileDir, { recursive: true });
+        const resolved = resolveBrowserLaunchOptions();
+        const ctx = await chromium.launchPersistentContext(options.profileDir, {
+          headless: false,
+          viewport: { width: 1200, height: 800 },
+          userAgent: DEFAULT_USER_AGENT,
+          args: ['--no-sandbox', '--disable-dev-shm-usage'],
+          ...(resolved.executablePath ? { executablePath: resolved.executablePath } : {}),
+        });
+        ctx.on('close', () => {
+          if (interactiveContext === ctx) {
+            interactiveContext = null;
+          }
+        });
+        interactiveContext = ctx;
+        const page = ctx.pages()[0] ?? (await ctx.newPage());
+        await page.goto(zaloUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
+        return {
+          ok: true,
+          message: 'Đã mở cửa sổ Zalo Web. Hãy quét mã QR trên cửa sổ đó; sau khi đăng nhập xong quay lại đây bấm "Làm mới trạng thái".',
+        };
+      });
+    },
+
     async close(): Promise<void> {
       closed = true;
       await mutex.runExclusive(async () => {
-        if (persistentContext) {
-          const ctx = persistentContext;
-          persistentContext = null;
+        await closeHeadlessContext();
+        if (interactiveContext) {
+          const ctx = interactiveContext;
+          interactiveContext = null;
           await ctx.close().catch(() => {});
         }
       });

@@ -36,7 +36,7 @@ export function createApp(options: AppOptions = {}): AppInstance {
   const logger = createLogger(config.silentLogs);
   const now = options.now ?? (() => new Date());
 
-  if (config.zaloMode === 'real' && (config.adminPasswordIsDefault || config.adminPassword.length < 8)) {
+  if (!config.desktopMode && config.zaloMode === 'real' && (config.adminPasswordIsDefault || config.adminPassword.length < 8)) {
     logger.warn(
       'SECURITY WARNING: ZALO_MODE=real is active while ADMIN_PASSWORD is unset, default, or shorter than 8 characters. Set a strong ADMIN_PASSWORD before exposing online.',
       { zalo_mode: config.zaloMode },
@@ -78,6 +78,7 @@ export function createApp(options: AppOptions = {}): AppInstance {
       ok: true,
       timezone: TIMEZONE,
       zalo_mode: config.zaloMode,
+      desktop_mode: config.desktopMode,
       timestamp: now().toISOString(),
     };
     res.status(200).json(payload);

@@ -15,14 +15,17 @@ import { createDryRunZaloSender } from './dryRunZaloSender.js';
 import { createFakeZaloSender } from './fakeZaloSender.js';
 import { createFakeZaloServer, type FakeZaloServerInstance } from './fakeZaloServer.js';
 import { createRealZaloSender } from './realZaloSender.js';
+import { resolveBrowserLaunchOptions } from './browserLauncher.js';
 import { isValidScreenshotFilename, sanitizeScreenshotFilename } from './utils.js';
 
 export { createDryRunZaloSender } from './dryRunZaloSender.js';
 export { createFakeZaloSender } from './fakeZaloSender.js';
 export { createFakeZaloServer, type FakeZaloServerInstance } from './fakeZaloServer.js';
 export { createRealZaloSender } from './realZaloSender.js';
+export { resolveBrowserLaunchOptions } from './browserLauncher.js';
 
 const SETTING_DEFAULT_TEST_GROUP = 'default_test_group_name';
+const SETTING_ZALO_MODE = 'zalo_mode';
 const defaultStubSenders = new WeakSet<ZaloSender>();
 
 interface SendLogRow {
@@ -130,51 +133,58 @@ export function createDefaultZaloSender(mode: ZaloMode, now: () => Date = () => 
 
 export function createZaloModule(ctx: AppContext): ModuleDefinition {
   const router = Router();
-  const mode = ctx.config.zaloMode;
-  const isFakeMode = mode === 'fake';
   const externalFakeUrl = process.env.FAKE_ZALO_URL?.trim() || null;
 
-  let ownedFakeServer: FakeZaloServerInstance | null = null;
-  const getFakeZaloUrl = (): string | null => {
-    if (!isFakeMode) return null;
-    return externalFakeUrl ?? ownedFakeServer?.url ?? null;
-  };
-
-  if (defaultStubSenders.has(ctx.zaloSender)) {
-    if (mode === 'fake') {
-      ctx.setZaloSender(
-        createFakeZaloSender({
-          getBaseUrl: getFakeZaloUrl,
-          screenshotsDir: ctx.screenshotsDir,
-          profileDir: ctx.config.zaloProfileDir,
-          now: ctx.now,
-          logger: ctx.logger,
-        }),
-      );
-    } else if (mode === 'dry-run') {
-      ctx.setZaloSender(
-        createDryRunZaloSender({
-          now: ctx.now,
-          logger: ctx.logger,
-        }),
-      );
-    } else if (mode === 'real') {
-      ctx.setZaloSender(
-        createRealZaloSender({
-          profileDir: ctx.config.zaloProfileDir,
-          screenshotsDir: ctx.screenshotsDir,
-          now: ctx.now,
-          logger: ctx.logger,
-        }),
-      );
+  // In desktopMode without an explicit env ZALO_MODE override, restore persisted mode (default dry-run for safety)
+  if (ctx.config.desktopMode && !process.env.ZALO_MODE) {
+    const savedMode = getSetting(ctx.db, SETTING_ZALO_MODE);
+    if (savedMode && (ZALO_MODES as readonly string[]).includes(savedMode)) {
+      ctx.config.zaloMode = savedMode as ZaloMode;
     }
   }
 
+  let currentMode: ZaloMode = ctx.config.zaloMode;
+  let ownedFakeServer: FakeZaloServerInstance | null = null;
+  const getFakeZaloUrl = (): string | null => {
+    if (currentMode !== 'fake') return null;
+    return externalFakeUrl ?? ownedFakeServer?.url ?? null;
+  };
+
+  function instantiateSender(targetMode: ZaloMode): ZaloSender {
+    if (targetMode === 'fake') {
+      return createFakeZaloSender({
+        getBaseUrl: getFakeZaloUrl,
+        screenshotsDir: ctx.screenshotsDir,
+        profileDir: ctx.config.zaloProfileDir,
+        now: ctx.now,
+        logger: ctx.logger,
+      });
+    }
+    if (targetMode === 'dry-run') {
+      return createDryRunZaloSender({
+        now: ctx.now,
+        logger: ctx.logger,
+      });
+    }
+    return createRealZaloSender({
+      profileDir: ctx.config.zaloProfileDir,
+      screenshotsDir: ctx.screenshotsDir,
+      now: ctx.now,
+      logger: ctx.logger,
+    });
+  }
+
+  if (defaultStubSenders.has(ctx.zaloSender)) {
+    ctx.setZaloSender(instantiateSender(currentMode));
+  }
+
   router.get('/', (_req, res) => {
+    const resolved = resolveBrowserLaunchOptions();
     res.status(200).json({
       module: 'zalo',
-      mode,
+      mode: currentMode,
       status: 'ready',
+      browserLabel: resolved.browserLabel,
       fake_zalo_url: getFakeZaloUrl(),
       hasProfile: fs.existsSync(ctx.config.zaloProfileDir),
     });
@@ -184,12 +194,69 @@ export function createZaloModule(ctx: AppContext): ModuleDefinition {
     try {
       const status = await ctx.zaloSender.getSessionStatus();
       const hasProfile = fs.existsSync(ctx.config.zaloProfileDir);
+      const resolved = resolveBrowserLaunchOptions();
       res.status(200).json({
         status: {
           ...status,
+          mode: currentMode,
           hasProfile,
           has_profile: hasProfile,
           profileLabel: path.basename(ctx.config.zaloProfileDir),
+          browserLabel: resolved.browserLabel,
+          checkedAt: status.updated_at,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.put('/mode', async (req, res, next) => {
+    try {
+      const body = (req.body ?? {}) as { mode?: unknown };
+      const targetMode = typeof body.mode === 'string' ? body.mode.trim() : '';
+      if (!(ZALO_MODES as readonly string[]).includes(targetMode)) {
+        throw new HttpError(400, 'Chế độ Zalo không hợp lệ. Chỉ chấp nhận: fake, dry-run, real.', 'INVALID_ZALO_MODE');
+      }
+      const nextMode = targetMode as ZaloMode;
+
+      const prevSender = ctx.zaloSender;
+      if (prevSender.close) {
+        try {
+          await prevSender.close();
+        } catch (err) {
+          ctx.logger.warn('Failed closing previous Zalo sender during mode switch', {
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+
+      if (nextMode === 'fake' && !externalFakeUrl && !ownedFakeServer) {
+        ownedFakeServer = await createFakeZaloServer({ port: 0, host: '127.0.0.1' });
+        ctx.logger.info('Fake Zalo Web local started', { url: ownedFakeServer.url });
+      } else if (nextMode !== 'fake' && ownedFakeServer) {
+        const srv = ownedFakeServer;
+        ownedFakeServer = null;
+        await srv.close();
+      }
+
+      currentMode = nextMode;
+      ctx.config.zaloMode = nextMode;
+      ctx.setZaloSender(instantiateSender(nextMode));
+      setSetting(ctx.db, SETTING_ZALO_MODE, nextMode, ctx.now().toISOString());
+
+      const status = await ctx.zaloSender.getSessionStatus();
+      const hasProfile = fs.existsSync(ctx.config.zaloProfileDir);
+      const resolved = resolveBrowserLaunchOptions();
+      res.status(200).json({
+        mode: nextMode,
+        status: {
+          ...status,
+          mode: nextMode,
+          hasProfile,
+          has_profile: hasProfile,
+          profileLabel: path.basename(ctx.config.zaloProfileDir),
+          browserLabel: resolved.browserLabel,
           checkedAt: status.updated_at,
         },
       });
@@ -206,6 +273,18 @@ export function createZaloModule(ctx: AppContext): ModuleDefinition {
         qrImageDataUrl: qr.qr_data_url,
         checkedAt: qr.updated_at,
       });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/open-window', async (_req, res, next) => {
+    try {
+      if (currentMode !== 'real' || !ctx.zaloSender.openLoginWindow) {
+        throw new HttpError(400, 'Chỉ hỗ trợ mở cửa sổ Zalo Web trực tiếp ở chế độ Zalo Web thật.', 'UNSUPPORTED_MODE');
+      }
+      const result = await ctx.zaloSender.openLoginWindow();
+      res.status(result.ok ? 200 : 500).json(result);
     } catch (err) {
       next(err);
     }
@@ -282,8 +361,8 @@ export function createZaloModule(ctx: AppContext): ModuleDefinition {
         const errMsg = err instanceof Error ? err.message : String(err);
         result = {
           ok: false,
-          mode,
-          dry_run: mode === 'dry-run',
+          mode: currentMode,
+          dry_run: currentMode === 'dry-run',
           error_code: 'SEND_FAILED' as ZaloErrorCode,
           error_message: errMsg,
           screenshot_path: null,
@@ -293,7 +372,7 @@ export function createZaloModule(ctx: AppContext): ModuleDefinition {
       const safeFilename = sanitizeScreenshotFilename(result.screenshot_path);
       const screenshotUrl = safeFilename ? `/api/zalo/screenshots/${encodeURIComponent(safeFilename)}` : null;
       const nowIso = ctx.now().toISOString();
-      const effectiveMode: ZaloMode = result.mode ?? mode;
+      const effectiveMode: ZaloMode = result.mode ?? currentMode;
       const effectiveDryRun = result.dry_run || effectiveMode === 'dry-run';
 
       // NEVER modify the lessons table for test-send!
@@ -454,129 +533,140 @@ export function createZaloModule(ctx: AppContext): ModuleDefinition {
     }
   });
 
-  if (isFakeMode) {
-    router.get('/fake/info', (_req, res) => {
+  // Fake Zalo inspection endpoints (active only when currentMode === 'fake')
+  router.get('/fake/info', (_req, res) => {
+    if (currentMode !== 'fake') {
+      throw new HttpError(404, 'Không tìm thấy endpoint Zalo.', 'NOT_FOUND');
+    }
+    const url = getFakeZaloUrl();
+    if (!url) {
+      throw new HttpError(503, 'Fake Zalo Web local chưa khởi động.', 'FAKE_ZALO_UNAVAILABLE');
+    }
+    res.status(200).json({ url });
+  });
+
+  router.post('/fake/seed-groups', async (req, res, next) => {
+    try {
+      if (currentMode !== 'fake') {
+        throw new HttpError(404, 'Không tìm thấy endpoint Zalo.', 'NOT_FOUND');
+      }
       const url = getFakeZaloUrl();
       if (!url) {
         throw new HttpError(503, 'Fake Zalo Web local chưa khởi động.', 'FAKE_ZALO_UNAVAILABLE');
       }
-      res.status(200).json({ url });
-    });
 
-    router.post('/fake/seed-groups', async (req, res, next) => {
-      try {
-        const url = getFakeZaloUrl();
-        if (!url) {
-          throw new HttpError(503, 'Fake Zalo Web local chưa khởi động.', 'FAKE_ZALO_UNAVAILABLE');
-        }
-
-        const body = (req.body ?? {}) as { names?: unknown; allowDuplicates?: unknown };
-        let names: string[];
-        if (Array.isArray(body.names)) {
-          names = body.names
-            .filter((item): item is string => typeof item === 'string')
-            .map((item) => item.trim())
-            .filter(Boolean);
-        } else {
-          const classRows = ctx.db
-            .prepare('SELECT zalo_group_name FROM classes WHERE active = 1 ORDER BY id ASC')
-            .all() as unknown as Array<{ zalo_group_name: string }>;
-          names = classRows.map((r) => r.zalo_group_name.trim()).filter(Boolean);
-        }
-
-        const seedRes = await fetch(`${url}/api/groups`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ names, allowDuplicates: body.allowDuplicates === true }),
-        });
-
-        if (!seedRes.ok) {
-          throw new HttpError(502, 'Không thể đồng bộ nhóm vào Fake Zalo Web.', 'FAKE_ZALO_ERROR');
-        }
-
-        const data = (await seedRes.json()) as unknown;
-        res.status(200).json(data);
-      } catch (err) {
-        next(err);
+      const body = (req.body ?? {}) as { names?: unknown; allowDuplicates?: unknown };
+      let names: string[];
+      if (Array.isArray(body.names)) {
+        names = body.names
+          .filter((item): item is string => typeof item === 'string')
+          .map((item) => item.trim())
+          .filter(Boolean);
+      } else {
+        const classRows = ctx.db
+          .prepare('SELECT zalo_group_name FROM classes WHERE active = 1 ORDER BY id ASC')
+          .all() as unknown as Array<{ zalo_group_name: string }>;
+        names = classRows.map((r) => r.zalo_group_name.trim()).filter(Boolean);
       }
-    });
 
-    router.get('/fake/messages', async (req, res, next) => {
-      try {
-        const url = getFakeZaloUrl();
-        if (!url) {
-          throw new HttpError(503, 'Fake Zalo Web local chưa khởi động.', 'FAKE_ZALO_UNAVAILABLE');
-        }
-        const groupName = typeof req.query.groupName === 'string' ? req.query.groupName : undefined;
-        const target =
-          groupName !== undefined
-            ? `${url}/api/messages?groupName=${encodeURIComponent(groupName)}`
-            : `${url}/api/messages`;
-        const msgRes = await fetch(target);
-        if (!msgRes.ok) {
-          throw new HttpError(502, 'Không thể đọc tin nhắn từ Fake Zalo Web.', 'FAKE_ZALO_ERROR');
-        }
-        const data = (await msgRes.json()) as unknown;
-        res.status(200).json(data);
-      } catch (err) {
-        next(err);
+      const seedRes = await fetch(`${url}/api/groups`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ names, allowDuplicates: body.allowDuplicates === true }),
+      });
+
+      if (!seedRes.ok) {
+        throw new HttpError(502, 'Không thể đồng bộ nhóm vào Fake Zalo Web.', 'FAKE_ZALO_ERROR');
       }
-    });
 
-    router.post('/fake/qr-mode', async (req, res, next) => {
-      try {
-        const url = getFakeZaloUrl();
-        if (!url) {
-          throw new HttpError(503, 'Fake Zalo Web local chưa khởi động.', 'FAKE_ZALO_UNAVAILABLE');
-        }
+      const data = (await seedRes.json()) as unknown;
+      res.status(200).json(data);
+    } catch (err) {
+      next(err);
+    }
+  });
 
-        const body = (req.body ?? {}) as {
-          action?: unknown;
-          requireQr?: unknown;
-          scan?: unknown;
-          resetAuth?: unknown;
-          accountName?: unknown;
-        };
-
-        let endpoint = '';
-        let payload: Record<string, unknown> = {};
-
-        if (body.action === 'scan' || body.scan === true) {
-          endpoint = '/api/auth/scan';
-          if (typeof body.accountName === 'string' && body.accountName.trim()) {
-            payload = { accountName: body.accountName.trim() };
-          }
-        } else if (body.action === 'logout') {
-          endpoint = '/api/auth/logout';
-        } else if (body.action === 'disable-qr' || body.requireQr === false) {
-          endpoint = '/api/auth/require-qr';
-          payload = { enabled: false };
-        } else if (body.action === 'require-qr' || body.requireQr === true) {
-          endpoint = '/api/auth/require-qr';
-          payload = { enabled: true, resetAuth: body.resetAuth !== false };
-        } else {
-          throw new HttpError(
-            400,
-            'Hành động không hợp lệ. Dùng action: require-qr | scan | logout | disable-qr.',
-            'INVALID_ACTION',
-          );
-        }
-
-        const proxyRes = await fetch(`${url}${endpoint}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        });
-        if (!proxyRes.ok) {
-          throw new HttpError(502, 'Không thể cập nhật trạng thái QR trên Fake Zalo Web.', 'FAKE_ZALO_ERROR');
-        }
-        const data = (await proxyRes.json()) as unknown;
-        res.status(200).json({ ok: true, auth: data });
-      } catch (err) {
-        next(err);
+  router.get('/fake/messages', async (req, res, next) => {
+    try {
+      if (currentMode !== 'fake') {
+        throw new HttpError(404, 'Không tìm thấy endpoint Zalo.', 'NOT_FOUND');
       }
-    });
-  }
+      const url = getFakeZaloUrl();
+      if (!url) {
+        throw new HttpError(503, 'Fake Zalo Web local chưa khởi động.', 'FAKE_ZALO_UNAVAILABLE');
+      }
+      const groupName = typeof req.query.groupName === 'string' ? req.query.groupName : undefined;
+      const target =
+        groupName !== undefined
+          ? `${url}/api/messages?groupName=${encodeURIComponent(groupName)}`
+          : `${url}/api/messages`;
+      const msgRes = await fetch(target);
+      if (!msgRes.ok) {
+        throw new HttpError(502, 'Không thể đọc tin nhắn từ Fake Zalo Web.', 'FAKE_ZALO_ERROR');
+      }
+      const data = (await msgRes.json()) as unknown;
+      res.status(200).json(data);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/fake/qr-mode', async (req, res, next) => {
+    try {
+      if (currentMode !== 'fake') {
+        throw new HttpError(404, 'Không tìm thấy endpoint Zalo.', 'NOT_FOUND');
+      }
+      const url = getFakeZaloUrl();
+      if (!url) {
+        throw new HttpError(503, 'Fake Zalo Web local chưa khởi động.', 'FAKE_ZALO_UNAVAILABLE');
+      }
+
+      const body = (req.body ?? {}) as {
+        action?: unknown;
+        requireQr?: unknown;
+        scan?: unknown;
+        resetAuth?: unknown;
+        accountName?: unknown;
+      };
+
+      let endpoint = '';
+      let payload: Record<string, unknown> = {};
+
+      if (body.action === 'scan' || body.scan === true) {
+        endpoint = '/api/auth/scan';
+        if (typeof body.accountName === 'string' && body.accountName.trim()) {
+          payload = { accountName: body.accountName.trim() };
+        }
+      } else if (body.action === 'logout') {
+        endpoint = '/api/auth/logout';
+      } else if (body.action === 'disable-qr' || body.requireQr === false) {
+        endpoint = '/api/auth/require-qr';
+        payload = { enabled: false };
+      } else if (body.action === 'require-qr' || body.requireQr === true) {
+        endpoint = '/api/auth/require-qr';
+        payload = { enabled: true, resetAuth: body.resetAuth !== false };
+      } else {
+        throw new HttpError(
+          400,
+          'Hành động không hợp lệ. Dùng action: require-qr | scan | logout | disable-qr.',
+          'INVALID_ACTION',
+        );
+      }
+
+      const proxyRes = await fetch(`${url}${endpoint}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!proxyRes.ok) {
+        throw new HttpError(502, 'Không thể cập nhật trạng thái QR trên Fake Zalo Web.', 'FAKE_ZALO_ERROR');
+      }
+      const data = (await proxyRes.json()) as unknown;
+      res.status(200).json({ ok: true, auth: data });
+    } catch (err) {
+      next(err);
+    }
+  });
 
   router.all('/{*splat}', (_req, _res, next) => {
     next(new HttpError(404, 'Không tìm thấy endpoint Zalo.', 'NOT_FOUND'));
@@ -585,7 +675,7 @@ export function createZaloModule(ctx: AppContext): ModuleDefinition {
   return {
     router,
     async start() {
-      if (isFakeMode && !externalFakeUrl && !ownedFakeServer) {
+      if (currentMode === 'fake' && !externalFakeUrl && !ownedFakeServer) {
         ownedFakeServer = await createFakeZaloServer({ port: 0, host: '127.0.0.1' });
         ctx.logger.info('Fake Zalo Web local started', { url: ownedFakeServer.url });
       }

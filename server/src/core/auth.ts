@@ -48,15 +48,22 @@ export class AuthService {
   private readonly passwordHash: Buffer;
   private readonly cookieSecure: boolean;
   private readonly sessionTtlMs: number;
+  private readonly desktopMode: boolean;
+  private readonly defaultUsername: string;
   private readonly now: () => Date;
   private readonly sessions = new Map<string, SessionEntry>();
 
-  constructor(config: Pick<AppConfig, 'adminUsername' | 'adminPassword' | 'cookieSecure' | 'sessionTtlMs'>, now: () => Date) {
+  constructor(
+    config: Pick<AppConfig, 'adminUsername' | 'adminPassword' | 'cookieSecure' | 'sessionTtlMs' | 'desktopMode'>,
+    now: () => Date,
+  ) {
     this.usernameDigest = hashValue(config.adminUsername);
     this.passwordSalt = crypto.randomBytes(16);
     this.passwordHash = crypto.scryptSync(config.adminPassword, this.passwordSalt, 64);
     this.cookieSecure = config.cookieSecure;
     this.sessionTtlMs = config.sessionTtlMs;
+    this.desktopMode = config.desktopMode;
+    this.defaultUsername = config.adminUsername;
     this.now = now;
   }
 
@@ -126,6 +133,14 @@ export class AuthService {
   }
 
   requireAuth = (req: Request, _res: Response, next: NextFunction): void => {
+    if (this.desktopMode) {
+      const addr = req.socket?.remoteAddress ?? '';
+      if (addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1') {
+        req.authUser = { username: this.defaultUsername };
+        next();
+        return;
+      }
+    }
     const cookies = parseCookies(req.headers.cookie);
     const token = cookies[SESSION_COOKIE_NAME];
     const session = this.getSession(token);

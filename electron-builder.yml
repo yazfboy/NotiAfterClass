@@ -1,0 +1,44 @@
+appId: com.notiafterclass.app
+productName: NotiAfterClass
+copyright: Copyright © 2026 NotiAfterClass
+
+directories:
+  output: release
+
+asar: true
+asarUnpack:
+  - node_modules/playwright/**
+  - node_modules/playwright-core/**
+
+files:
+  - dist/server/**
+  - dist/shared/**
+  - dist/web/**
+  - dist/desktop/**
+  - desktop/preload.cjs
+  - desktop/assets/**
+  - fixtures/**
+  - package.json
+  - "!node_modules/playwright-core/.local-browsers/**"
+
+win:
+  icon: desktop/assets/icon.ico
+  signAndEditExecutable: false
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: NotiAfterClass
+  artifactName: "NotiAfterClass-Setup-${version}.exe"
+
+portable:
+  artifactName: "NotiAfterClass-${version}-Portable.exe"

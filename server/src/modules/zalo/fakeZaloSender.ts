@@ -9,6 +9,7 @@ import type {
   ZaloTestSendInput,
 } from '../../../../shared/src/contracts.js';
 import type { Logger } from '../../core/logger.js';
+import { resolveBrowserLaunchOptions } from './browserLauncher.js';
 import {
   captureLocatorPngDataUrl,
   createAsyncMutex,
@@ -38,9 +39,11 @@ export function createFakeZaloSender(options: FakeZaloSenderOptions): ZaloSender
     }
     const profileDir = options.profileDir!;
     fs.mkdirSync(profileDir, { recursive: true });
+    const resolved = resolveBrowserLaunchOptions();
     const ctx = await chromium.launchPersistentContext(profileDir, {
       headless,
       viewport: { width: 1280, height: 800 },
+      ...(resolved.executablePath ? { executablePath: resolved.executablePath } : {}),
     });
     ctx.on('close', () => {
       if (persistentContext === ctx) {
@@ -70,7 +73,11 @@ export function createFakeZaloSender(options: FakeZaloSenderOptions): ZaloSender
       let browser: Browser | null = null;
       let page: Page | null = null;
       try {
-        browser = await chromium.launch({ headless });
+        const resolved = resolveBrowserLaunchOptions();
+        browser = await chromium.launch({
+          headless,
+          ...(resolved.executablePath ? { executablePath: resolved.executablePath } : {}),
+        });
         const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
         page = await context.newPage();
         return await fn(page);

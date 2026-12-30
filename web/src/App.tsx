@@ -2,15 +2,18 @@ import { useEffect, useState } from 'react';
 import type { AuthUser } from '../../shared/src/contracts.js';
 import { authApi, onUnauthorized } from './core/api.js';
 import { ClassesView } from './core/ClassesView.js';
+import { isDesktopEnvironment } from './core/desktopBridge.js';
 import { LoginView } from './core/LoginView.js';
 import { ExcelFeature } from './features/excel/index.js';
 import { QueueFeature } from './features/queue/index.js';
 import { TemplatesFeature } from './features/templates/index.js';
+import { TodayFeature } from './features/today/index.js';
 import { ZaloFeature } from './features/zalo/index.js';
 
-type TabKey = 'queue' | 'excel' | 'classes' | 'templates' | 'zalo';
+type TabKey = 'today' | 'queue' | 'excel' | 'classes' | 'templates' | 'zalo';
 
 const NAV_ITEMS: { key: TabKey; label: string }[] = [
+  { key: 'today', label: 'Hôm nay' },
   { key: 'queue', label: 'Hàng đợi' },
   { key: 'excel', label: 'Nhập Excel' },
   { key: 'classes', label: 'Lớp học' },
@@ -20,25 +23,37 @@ const NAV_ITEMS: { key: TabKey; label: string }[] = [
 
 export function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
+  const [desktopMode, setDesktopMode] = useState<boolean>(() => isDesktopEnvironment());
   const [checkingAuth, setCheckingAuth] = useState(true);
-  const [activeTab, setActiveTab] = useState<TabKey>('classes');
+  const [activeTab, setActiveTab] = useState<TabKey>(() => (isDesktopEnvironment() ? 'today' : 'classes'));
 
   useEffect(() => {
     onUnauthorized(() => {
-      setUser(null);
+      if (!desktopMode) {
+        setUser(null);
+      }
     });
     return () => onUnauthorized(null);
-  }, []);
+  }, [desktopMode]);
 
   useEffect(() => {
     let active = true;
-    authApi
-      .me()
-      .then((res) => {
-        if (active) setUser(res.user);
-      })
-      .catch(() => {
-        if (active) setUser(null);
+    Promise.all([
+      authApi.health().catch(() => null),
+      authApi.me().catch(() => null),
+    ])
+      .then(([healthRes, meRes]) => {
+        if (!active) return;
+        const isDesktop = isDesktopEnvironment() || Boolean(healthRes?.desktop_mode);
+        setDesktopMode(isDesktop);
+        if (isDesktop) {
+          setActiveTab('today');
+        }
+        if (meRes?.user) {
+          setUser(meRes.user);
+        } else {
+          setUser(null);
+        }
       })
       .finally(() => {
         if (active) setCheckingAuth(false);
@@ -84,10 +99,16 @@ export function App() {
             </div>
           </div>
           <div className="header-actions">
-            <span className="user-pill">Tài khoản: {user.username}</span>
-            <button className="btn btn-secondary btn-sm" type="button" onClick={() => void handleLogout()}>
-              Đăng xuất
-            </button>
+            {desktopMode ? (
+              <span className="user-pill">App Desktop • Chạy nền</span>
+            ) : (
+              <>
+                <span className="user-pill">Tài khoản: {user.username}</span>
+                <button className="btn btn-secondary btn-sm" type="button" onClick={() => void handleLogout()}>
+                  Đăng xuất
+                </button>
+              </>
+            )}
           </div>
         </div>
 
@@ -107,6 +128,7 @@ export function App() {
       </header>
 
       <main className="app-main">
+        {activeTab === 'today' && <TodayFeature onNavigate={setActiveTab} />}
         {activeTab === 'queue' && <QueueFeature />}
         {activeTab === 'excel' && <ExcelFeature />}
         {activeTab === 'classes' && <ClassesView />}

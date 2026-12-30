@@ -6,12 +6,13 @@ import type {
   ZaloMode,
   ZaloSessionStatus,
 } from '../../../../shared/src/contracts.js';
-import { apiFetch, classesApi, notifyUnauthorized } from '../../core/api.js';
+import { ApiError, apiFetch, classesApi, notifyUnauthorized } from '../../core/api.js';
 
 interface ExtendedZaloStatus extends ZaloSessionStatus {
   hasProfile?: boolean;
   has_profile?: boolean;
   profileLabel?: string;
+  browserLabel?: string | null;
   checkedAt?: string;
 }
 
@@ -345,6 +346,51 @@ export function ZaloFeature() {
     }
   }
 
+  async function handleSwitchMode(targetMode: 'dry-run' | 'real') {
+    if (!status || status.mode === targetMode) return;
+    if (targetMode === 'real') {
+      const ok = window.confirm(
+        'Chuyển sang chế độ Zalo Web thật?\n\nHệ thống sẽ mở trình duyệt thật để đăng nhập chat.zalo.me. Bạn nên quét QR và gửi thử nhóm Test trước khi bật cho các lớp thật.',
+      );
+      if (!ok) return;
+    }
+    setBanner(null);
+    setStatusError(null);
+    try {
+      const data = await apiFetch<{ mode: ZaloMode; status: ExtendedZaloStatus }>('/api/zalo/mode', {
+        method: 'PUT',
+        body: JSON.stringify({ mode: targetMode }),
+      });
+      setStatus(data.status);
+      setQrDataUrl(null);
+      setBanner({
+        type: 'success',
+        text:
+          targetMode === 'real'
+            ? 'Đã chuyển sang chế độ Zalo Web thật. Bấm "Lấy / Cập nhật mã QR" để đăng nhập.'
+            : 'Đã chuyển về chế độ Chạy thử (Dry-run) an toàn.',
+      });
+    } catch (err) {
+      setStatusError(err instanceof ApiError ? err.message : 'Không thể chuyển chế độ Zalo.');
+    }
+  }
+
+  async function handleOpenZaloWindow() {
+    setBanner(null);
+    setStatusError(null);
+    try {
+      const res = await apiFetch<{ ok: boolean; message: string }>('/api/zalo/open-window', {
+        method: 'POST',
+      });
+      setBanner({
+        type: 'info',
+        text: res.message,
+      });
+    } catch (err) {
+      setStatusError(err instanceof ApiError ? err.message : 'Không thể mở cửa sổ Zalo Web.');
+    }
+  }
+
   const stateInfo = status ? STATE_META[status.state] : STATE_META.disconnected;
   const hasProfile = status?.hasProfile ?? status?.has_profile ?? false;
 
@@ -420,10 +466,36 @@ export function ZaloFeature() {
                 {MODE_LABELS[status.mode] ?? status.mode}
               </span>
             )}
+            {status?.browserLabel && (
+              <span className="badge badge-muted">
+                Trình duyệt: {status.browserLabel}
+              </span>
+            )}
             <span className="badge badge-muted">
               {hasProfile ? 'Đã có profile' : 'Chưa tạo profile'}
             </span>
           </div>
+
+          {status && status.mode !== 'fake' && (
+            <div className="zalo-actions" style={{ marginTop: 8, marginBottom: 4 }}>
+              <button
+                type="button"
+                className={`btn btn-sm ${status.mode === 'dry-run' ? 'btn-primary' : 'btn-secondary'}`}
+                disabled={status.mode === 'dry-run'}
+                onClick={() => void handleSwitchMode('dry-run')}
+              >
+                Chạy thử (Dry-run)
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${status.mode === 'real' ? 'btn-primary' : 'btn-secondary'}`}
+                disabled={status.mode === 'real'}
+                onClick={() => void handleSwitchMode('real')}
+              >
+                Zalo Web thật
+              </button>
+            </div>
+          )}
 
           <p style={{ margin: '0', fontSize: '0.92rem', color: 'var(--text)' }}>
             {status?.message ?? (statusLoading ? 'Đang kiểm tra kết nối...' : 'Chưa có thông tin trạng thái.')}
@@ -451,8 +523,18 @@ export function ZaloFeature() {
               disabled={qrLoading}
               data-testid="zalo-fetch-qr"
             >
-              {qrLoading ? 'Đang lấy QR...' : 'Lấy / Cập nhật mã QR'}
+              {qrLoading ? 'Đang tải QR (5–10s)...' : 'Lấy / Cập nhật mã QR'}
             </button>
+            {status?.mode === 'real' && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => void handleOpenZaloWindow()}
+                data-testid="zalo-open-window"
+              >
+                Mở cửa sổ Zalo Web
+              </button>
+            )}
           </div>
 
           {status?.mode === 'fake' && (

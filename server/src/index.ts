@@ -6,8 +6,9 @@ const preConfig = resolveConfig();
 const preLogger = createLogger(preConfig.silentLogs);
 const isWeakAdminPassword = preConfig.adminPasswordIsDefault || preConfig.adminPassword.length < 8;
 const mustEnforceStrongPassword =
-  preConfig.requireStrongAdminPassword ||
-  (process.env.NODE_ENV === 'production' && preConfig.zaloMode === 'real');
+  !preConfig.desktopMode &&
+  (preConfig.requireStrongAdminPassword ||
+    (process.env.NODE_ENV === 'production' && preConfig.zaloMode === 'real'));
 
 if (mustEnforceStrongPassword && isWeakAdminPassword) {
   preLogger.error(

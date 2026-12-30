@@ -177,6 +177,7 @@ export interface ZaloSender {
   getSessionStatus(): Promise<ZaloSessionStatus>;
   getQrCode(): Promise<ZaloQrResult>;
   testSend(input: ZaloTestSendInput): Promise<ZaloSendResult>;
+  openLoginWindow?(): Promise<{ ok: boolean; message: string }>;
   close?(): Promise<void>;
 }
 
@@ -184,6 +185,7 @@ export interface HealthResponse {
   ok: boolean;
   timezone: string;
   zalo_mode: ZaloMode;
+  desktop_mode?: boolean;
   timestamp: string;
 }
 

@@ -27,3 +27,6 @@ tmp/
 # OS / Editor
 .DS_Store
 Thumbs.db
+
+# Desktop packaged output
+release/

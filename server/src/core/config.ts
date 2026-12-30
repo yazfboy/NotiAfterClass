@@ -22,6 +22,7 @@ export interface AppOptions {
   sessionTtlMs?: number;
   overdueThresholdMinutes?: number;
   disableScheduler?: boolean;
+  desktopMode?: boolean;
   silentLogs?: boolean;
   zaloSender?: ZaloSender;
   now?: () => Date;
@@ -43,6 +44,7 @@ export interface AppConfig {
   sessionTtlMs: number;
   overdueThresholdMinutes: number;
   disableScheduler: boolean;
+  desktopMode: boolean;
   silentLogs: boolean;
 }
 
@@ -67,7 +69,8 @@ export function resolveConfig(options: AppOptions = {}): AppConfig {
   const dataDir = path.resolve(options.dataDir ?? process.env.DATA_DIR ?? path.join(process.cwd(), 'data'));
   const screenshotsDir = path.join(dataDir, 'screenshots');
   const webDistDir = path.resolve(options.webDistDir ?? process.env.WEB_DIST_DIR ?? path.join(process.cwd(), 'dist', 'web'));
-  const zaloMode = options.zaloMode ?? parseZaloMode(process.env.ZALO_MODE);
+  const desktopMode = options.desktopMode ?? process.env.DESKTOP_MODE === 'true';
+  const zaloMode = options.zaloMode ?? (process.env.ZALO_MODE ? parseZaloMode(process.env.ZALO_MODE) : desktopMode ? 'dry-run' : 'fake');
   const zaloProfileDir = path.resolve(
     options.zaloProfileDir ?? process.env.ZALO_PROFILE_DIR ?? path.join(dataDir, 'zalo-profile'),
   );
@@ -101,6 +104,7 @@ export function resolveConfig(options: AppOptions = {}): AppConfig {
     sessionTtlMs,
     overdueThresholdMinutes,
     disableScheduler,
+    desktopMode,
     silentLogs,
   };
 }
