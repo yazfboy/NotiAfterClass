@@ -10,6 +10,7 @@ import {
   createFakeZaloServer,
   createRealZaloSender,
 } from '../../server/src/modules/zalo/index.js';
+import { normalizeGroupName } from '../../server/src/modules/zalo/utils.js';
 import type { Lesson, SendLog } from '../../shared/src/contracts.js';
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -578,4 +579,18 @@ test('RealZaloSender validates empty inputs without opening browser or touching 
   assert.equal(emptyMsg.error_code, 'SEND_FAILED');
 
   await realSender.close?.();
+});
+
+test('normalizeGroupName handles Unicode NFC/NFD, NBSP, and zero-width chars while staying case-sensitive & exact', () => {
+  const nfc = 'SAT thủ 3AM'.normalize('NFC');
+  const nfd = 'SAT thủ 3AM'.normalize('NFD');
+  const withHidden = '  SAT\u00A0thủ\u200B  3AM\uFEFF ';
+
+  assert.equal(normalizeGroupName(nfd), nfc);
+  assert.equal(normalizeGroupName(withHidden), nfc);
+  assert.equal(normalizeGroupName(nfc), nfc);
+
+  // Must remain case-sensitive and never partial-match
+  assert.notEqual(normalizeGroupName('sat thủ 3am'), nfc);
+  assert.notEqual(normalizeGroupName('SAT thủ 3AM Pro'), nfc);
 });

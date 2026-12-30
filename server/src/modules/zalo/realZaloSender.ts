@@ -14,6 +14,7 @@ import { resolveBrowserLaunchOptions } from './browserLauncher.js';
 import {
   captureLocatorPngDataUrl,
   createAsyncMutex,
+  normalizeGroupName,
   saveErrorScreenshot,
 } from './utils.js';
 
@@ -110,6 +111,7 @@ const MESSAGE_INPUT_SELECTORS = [
 ];
 
 const SEND_BUTTON_SELECTORS = [
+  '[data-id="btn_Chat_Send"]',
   '[data-translate-title="STR_SEND"]',
   '.send-msg-btn',
   'div[title="Gửi"]',
@@ -245,7 +247,7 @@ export function createRealZaloSender(options: RealZaloSenderOptions): ZaloSender
   }
 
   async function sendViaRealZalo(input: ZaloSendInput): Promise<ZaloSendResult> {
-    const targetGroup = input.groupName.trim();
+    const targetGroup = normalizeGroupName(input.groupName);
     const messageText = input.message;
 
     if (!targetGroup) {
@@ -317,7 +319,7 @@ export function createRealZaloSender(options: RealZaloSenderOptions): ZaloSender
             for (let i = 0; i < count; i++) {
               const item = items.nth(i);
               if (!(await item.isVisible().catch(() => false))) continue;
-              const title = await extractItemTitle(item);
+              const title = normalizeGroupName(await extractItemTitle(item));
               if (title === targetGroup) {
                 exactMatches.push(item);
               } else if (title) {
@@ -365,7 +367,8 @@ export function createRealZaloSender(options: RealZaloSenderOptions): ZaloSender
           // Safety check: confirm active chat header strictly matches targetGroup if visible
           const headerEl = await findFirstVisible(page, HEADER_TITLE_SELECTORS);
           if (headerEl) {
-            const headerText = (await headerEl.innerText({ timeout: 2_000 })).split('\n')[0]?.trim() ?? '';
+            const rawHeaderText = (await headerEl.innerText({ timeout: 2_000 })).split('\n')[0] ?? '';
+            const headerText = normalizeGroupName(rawHeaderText);
             if (headerText && headerText !== targetGroup) {
               const screenshotPath = await saveErrorScreenshot(page, options.screenshotsDir, 'real-header-mismatch');
               return {
@@ -393,6 +396,7 @@ export function createRealZaloSender(options: RealZaloSenderOptions): ZaloSender
           }
 
           await insertMultilineText(page, composer, messageText);
+          await page.waitForTimeout(200);
 
           const sendBtn = await findFirstVisible(page, SEND_BUTTON_SELECTORS);
           if (sendBtn) {
@@ -401,7 +405,7 @@ export function createRealZaloSender(options: RealZaloSenderOptions): ZaloSender
             await page.keyboard.press('Enter');
           }
 
-          await page.waitForTimeout(800);
+          await page.waitForTimeout(1_000);
 
           const sentAt = options.now().toISOString();
           options.logger.info('RealZaloSender dispatched message', {

@@ -6,6 +6,21 @@ export function normalizeText(value: string): string {
   return value.replace(/\r\n/g, '\n').trim();
 }
 
+/**
+ * Normalizes a Zalo group name for strict visual matching:
+ * - Unicode NFC normalization (so Vietnamese composed & decomposed forms match)
+ * - Strips zero-width/invisible formatting characters (ZWSP, ZWNJ, ZWJ, BOM, WJ)
+ * - Replaces NBSP / special spaces with normal ASCII spaces and collapses runs
+ * - Preserves case sensitivity and full-string equality (never partial-matches)
+ */
+export function normalizeGroupName(value: string): string {
+  return value
+    .normalize('NFC')
+    .replace(/[\u200B-\u200D\uFEFF\u2060]/g, '')
+    .replace(/[\s\u00A0]+/g, ' ')
+    .trim();
+}
+
 export function sanitizeScreenshotFilename(rawPath: string | null | undefined): string | null {
   if (!rawPath) return null;
   const base = path.basename(rawPath).trim();
