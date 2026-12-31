@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
 import { Router } from 'express';
 import {
   ZALO_MODES,
@@ -8,7 +9,12 @@ import {
   type ZaloMode,
   type ZaloSender,
 } from '../../../../shared/src/contracts.js';
-import type { AppContext, ModuleDefinition } from '../../core/context.js';
+import {
+  tryAcquireExclusiveOp,
+  tryAcquireSharedOp,
+  type AppContext,
+  type ModuleDefinition,
+} from '../../core/context.js';
 import { getSetting, setSetting } from '../../core/db.js';
 import { HttpError } from '../../core/errors.js';
 import { createDryRunZaloSender } from './dryRunZaloSender.js';
@@ -26,6 +32,8 @@ export { resolveBrowserLaunchOptions } from './browserLauncher.js';
 
 const SETTING_DEFAULT_TEST_GROUP = 'default_test_group_name';
 const SETTING_ZALO_MODE = 'zalo_mode';
+const MAX_TEST_GROUP_LENGTH = 200;
+const MAX_TEST_MESSAGE_LENGTH = 4000;
 const defaultStubSenders = new WeakSet<ZaloSender>();
 
 interface SendLogRow {
@@ -160,13 +168,71 @@ export function clearScreenshotFiles(screenshotsDir: string): number {
   return removed;
 }
 
+export interface RetentionCleanupOptions {
+  screenshotRetentionDays: number;
+  sendLogRetentionDays: number;
+  now?: () => Date;
+}
+
+export function runRetentionCleanup(
+  db: DatabaseSync,
+  screenshotsDir: string,
+  options: RetentionCleanupOptions,
+): { deletedLogs: number; deletedScreenshots: number } {
+  const nowMs = (options.now ?? (() => new Date()))().getTime();
+  let deletedLogs = 0;
+  let deletedScreenshots = 0;
+
+  if (options.sendLogRetentionDays > 0) {
+    const cutoffIso = new Date(
+      nowMs - options.sendLogRetentionDays * 24 * 60 * 60 * 1000,
+    ).toISOString();
+    deletedLogs = Number(
+      db.prepare('DELETE FROM send_logs WHERE created_at < ?').run(cutoffIso).changes,
+    );
+  }
+
+  if (options.screenshotRetentionDays > 0 && fs.existsSync(screenshotsDir)) {
+    const cutoffMs = nowMs - options.screenshotRetentionDays * 24 * 60 * 60 * 1000;
+    const referencedRows = db
+      .prepare('SELECT DISTINCT screenshot_path FROM send_logs WHERE screenshot_path IS NOT NULL')
+      .all() as unknown as Array<{ screenshot_path: string }>;
+    const referencedFiles = new Set<string>();
+    for (const row of referencedRows) {
+      const safe = sanitizeScreenshotFilename(row.screenshot_path);
+      if (safe) referencedFiles.add(safe);
+    }
+
+    const entries = fs.readdirSync(screenshotsDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile() || !isValidScreenshotFilename(entry.name)) continue;
+      if (referencedFiles.has(entry.name)) continue;
+      const fullPath = path.join(screenshotsDir, entry.name);
+      try {
+        const stat = fs.statSync(fullPath);
+        if (stat.mtimeMs < cutoffMs) {
+          fs.unlinkSync(fullPath);
+          deletedScreenshots += 1;
+        }
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | undefined)?.code;
+        if (code !== 'ENOENT' && code !== 'EBUSY') {
+          throw err;
+        }
+      }
+    }
+  }
+
+  return { deletedLogs, deletedScreenshots };
+}
+
 export interface ZaloModuleDefinition extends ModuleDefinition {
   resetSession(clearProfile: boolean): Promise<boolean>;
 }
 
 export function createZaloModule(ctx: AppContext): ZaloModuleDefinition {
   const router = Router();
-  const externalFakeUrl = process.env.FAKE_ZALO_URL?.trim() || null;
+  const externalFakeUrl = ctx.config.fakeZaloUrl;
 
   // In desktopMode without an explicit env ZALO_MODE override, restore persisted mode (default dry-run for safety)
   if (ctx.config.desktopMode && !process.env.ZALO_MODE) {
@@ -202,6 +268,9 @@ export function createZaloModule(ctx: AppContext): ZaloModuleDefinition {
     return createRealZaloSender({
       profileDir: ctx.config.zaloProfileDir,
       screenshotsDir: ctx.screenshotsDir,
+      zaloUrl: ctx.config.zaloRealUrl,
+      headless: ctx.config.zaloHeadless,
+      userAgent: ctx.config.zaloUserAgent,
       now: ctx.now,
       logger: ctx.logger,
     });
@@ -245,13 +314,52 @@ export function createZaloModule(ctx: AppContext): ZaloModuleDefinition {
   });
 
   router.put('/mode', async (req, res, next) => {
+    const releaseExclusive = tryAcquireExclusiveOp(ctx.db);
+    if (!releaseExclusive) {
+      next(
+        new HttpError(
+          409,
+          'Đang có tác vụ gửi tin, gửi thử hoặc lấy mã QR đang chạy. Vui lòng đợi hoàn tất rồi đổi chế độ.',
+          'SEND_IN_PROGRESS',
+        ),
+      );
+      return;
+    }
+
     try {
+      const sendingRow = ctx.db
+        .prepare("SELECT COUNT(*) AS cnt FROM lessons WHERE status = 'sending'")
+        .get() as { cnt: number };
+      if (sendingRow.cnt > 0) {
+        throw new HttpError(
+          409,
+          'Đang có buổi học trong quá trình gửi. Vui lòng đợi gửi xong rồi đổi chế độ.',
+          'SEND_IN_PROGRESS',
+        );
+      }
+
       const body = (req.body ?? {}) as { mode?: unknown };
       const targetMode = typeof body.mode === 'string' ? body.mode.trim() : '';
       if (!(ZALO_MODES as readonly string[]).includes(targetMode)) {
         throw new HttpError(400, 'Chế độ Zalo không hợp lệ. Chỉ chấp nhận: fake, dry-run, real.', 'INVALID_ZALO_MODE');
       }
       const nextMode = targetMode as ZaloMode;
+
+      // FIX-01: Guard switching to real/fake based on environment & password strength.
+      if (nextMode === 'real' && !ctx.config.desktopMode && ctx.config.isWeakAdminPassword) {
+        throw new HttpError(
+          403,
+          'Không thể bật chế độ Zalo Web thật khi mật khẩu quản trị yếu hoặc chưa đổi (cần >= 12 ký tự và không phải mật khẩu mặc định).',
+          'WEAK_ADMIN_PASSWORD',
+        );
+      }
+      if (nextMode === 'fake' && process.env.NODE_ENV === 'production' && !ctx.config.desktopMode) {
+        throw new HttpError(
+          403,
+          'Không được phép bật chế độ Zalo giả lập (fake) trên môi trường production.',
+          'FORBIDDEN',
+        );
+      }
 
       const prevSender = ctx.zaloSender;
       if (prevSender.close) {
@@ -295,10 +403,24 @@ export function createZaloModule(ctx: AppContext): ZaloModuleDefinition {
       });
     } catch (err) {
       next(err);
+    } finally {
+      releaseExclusive();
     }
   });
 
   router.get('/qr', async (_req, res, next) => {
+    const releaseOp = tryAcquireSharedOp(ctx.db);
+    if (!releaseOp) {
+      next(
+        new HttpError(
+          409,
+          'Hệ thống đang chuyển chế độ Zalo hoặc đặt lại dữ liệu. Vui lòng thử lại sau.',
+          'SEND_IN_PROGRESS',
+        ),
+      );
+      return;
+    }
+
     try {
       const qr = await ctx.zaloSender.getQrCode();
       res.status(200).json({
@@ -308,10 +430,24 @@ export function createZaloModule(ctx: AppContext): ZaloModuleDefinition {
       });
     } catch (err) {
       next(err);
+    } finally {
+      releaseOp();
     }
   });
 
   router.post('/open-window', async (_req, res, next) => {
+    const releaseOp = tryAcquireSharedOp(ctx.db);
+    if (!releaseOp) {
+      next(
+        new HttpError(
+          409,
+          'Hệ thống đang chuyển chế độ Zalo hoặc đặt lại dữ liệu. Vui lòng thử lại sau.',
+          'SEND_IN_PROGRESS',
+        ),
+      );
+      return;
+    }
+
     try {
       if (currentMode !== 'real' || !ctx.zaloSender.openLoginWindow) {
         throw new HttpError(400, 'Chỉ hỗ trợ mở cửa sổ Zalo Web trực tiếp ở chế độ Zalo Web thật.', 'UNSUPPORTED_MODE');
@@ -320,6 +456,8 @@ export function createZaloModule(ctx: AppContext): ZaloModuleDefinition {
       res.status(result.ok ? 200 : 500).json(result);
     } catch (err) {
       next(err);
+    } finally {
+      releaseOp();
     }
   });
 
@@ -357,6 +495,18 @@ export function createZaloModule(ctx: AppContext): ZaloModuleDefinition {
   });
 
   router.post('/test-send', async (req, res, next) => {
+    const releaseOp = tryAcquireSharedOp(ctx.db);
+    if (!releaseOp) {
+      next(
+        new HttpError(
+          409,
+          'Hệ thống đang chuyển chế độ Zalo hoặc đặt lại dữ liệu. Vui lòng thử lại sau.',
+          'SEND_IN_PROGRESS',
+        ),
+      );
+      return;
+    }
+
     try {
       const body = (req.body ?? {}) as {
         groupName?: unknown;
@@ -370,8 +520,22 @@ export function createZaloModule(ctx: AppContext): ZaloModuleDefinition {
       if (!groupName) {
         throw new HttpError(400, 'Tên nhóm Zalo Test không được để trống.', 'INVALID_GROUP_NAME');
       }
+      if (groupName.length > MAX_TEST_GROUP_LENGTH) {
+        throw new HttpError(
+          400,
+          `Tên nhóm Zalo Test không được vượt quá ${MAX_TEST_GROUP_LENGTH} ký tự.`,
+          'INVALID_GROUP_NAME',
+        );
+      }
       if (!message.trim()) {
         throw new HttpError(400, 'Nội dung gửi thử không được để trống.', 'INVALID_MESSAGE');
+      }
+      if (message.length > MAX_TEST_MESSAGE_LENGTH) {
+        throw new HttpError(
+          400,
+          `Nội dung gửi thử không được vượt quá ${MAX_TEST_MESSAGE_LENGTH} ký tự.`,
+          'INVALID_MESSAGE',
+        );
       }
 
       let classId: number | null = null;
@@ -473,6 +637,8 @@ export function createZaloModule(ctx: AppContext): ZaloModuleDefinition {
       });
     } catch (err) {
       next(err);
+    } finally {
+      releaseOp();
     }
   });
 
@@ -483,6 +649,7 @@ export function createZaloModule(ctx: AppContext): ZaloModuleDefinition {
     const modeParam = req.query.mode;
     const isTestParam = req.query.isTest;
     const limitParam = req.query.limit;
+    const offsetParam = req.query.offset;
 
     const conditions: string[] = [];
     const params: (number | string)[] = [];
@@ -517,6 +684,14 @@ export function createZaloModule(ctx: AppContext): ZaloModuleDefinition {
       }
     }
 
+    let offset = 0;
+    if (typeof offsetParam === 'string' && /^\d+$/.test(offsetParam)) {
+      const parsed = Number(offsetParam);
+      if (Number.isSafeInteger(parsed) && parsed >= 0) {
+        offset = parsed;
+      }
+    }
+
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
     const rows = ctx.db
       .prepare(
@@ -527,12 +702,14 @@ export function createZaloModule(ctx: AppContext): ZaloModuleDefinition {
          LEFT JOIN classes c ON c.id = sl.class_id
          ${whereClause}
          ORDER BY sl.id DESC
-         LIMIT ?`,
+         LIMIT ? OFFSET ?`,
       )
-      .all(...params, limit) as unknown as SendLogRow[];
+      .all(...params, limit + 1, offset) as unknown as SendLogRow[];
 
-    const logs = rows.map(mapSendLogRow);
-    res.status(200).json({ logs, total: logs.length });
+    const hasMore = rows.length > limit;
+    const pageRows = hasMore ? rows.slice(0, limit) : rows;
+    const logs = pageRows.map(mapSendLogRow);
+    res.status(200).json({ logs, total: logs.length, offset, limit, hasMore });
   });
 
   router.get('/screenshots/:filename', (req, res, next) => {
@@ -740,7 +917,7 @@ export function createZaloModule(ctx: AppContext): ZaloModuleDefinition {
         });
       }
 
-      if (ctx.config.desktopMode) {
+      if (profileCleared && ctx.config.desktopMode) {
         currentMode = 'dry-run';
         ctx.config.zaloMode = 'dry-run';
         if (ownedFakeServer) {
@@ -750,6 +927,7 @@ export function createZaloModule(ctx: AppContext): ZaloModuleDefinition {
         }
       }
 
+      setSetting(ctx.db, SETTING_ZALO_MODE, currentMode, ctx.now().toISOString());
       ctx.setZaloSender(instantiateSender(currentMode));
       return profileCleared;
     },

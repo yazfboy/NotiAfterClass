@@ -266,16 +266,22 @@ test(
 
         // 5) Excel tab: upload multi-sheet workbook, headerRow=2, map custom columns, preview, import
         await page.getByRole('button', { name: 'Nhập Excel', exact: true }).click();
+        const initialInspect1 = page.waitForResponse(
+          (res) => res.url().includes('/api/excel/inspect') && res.status() === 200,
+        );
         await page.locator('[data-testid="excel-file-input"]').setInputFiles(xlsxPath);
+        await initialInspect1;
         await page.locator('[data-testid="excel-mode-select"]').waitFor({ timeout: 10_000 });
         await page.locator('[data-testid="excel-mode-select"]').selectOption('multi_sheet');
 
-        // Change header row to 2 and wait for inspect response populating dropdowns
-        const inspectPromise = page.waitForResponse(
-          (res) => res.url().includes('/api/excel/inspect') && res.status() === 200,
-        );
-        await page.locator('[data-testid="excel-header-row-input"]').fill('2');
-        await inspectPromise;
+        // Ensure header row is 2 (trigger inspect only if auto-detect didn't already select 2)
+        if ((await page.locator('[data-testid="excel-header-row-input"]').inputValue()) !== '2') {
+          const inspectPromise = page.waitForResponse(
+            (res) => res.url().includes('/api/excel/inspect') && res.status() === 200,
+          );
+          await page.locator('[data-testid="excel-header-row-input"]').fill('2');
+          await inspectPromise;
+        }
         await page.locator('[data-testid="excel-map-lesson_date"] option[value="Ngày dạy"]').waitFor({
           state: 'attached',
           timeout: 10_000,
@@ -399,15 +405,21 @@ test(
 
         // 9) Re-upload the SAME multi-sheet .xlsx via UI -> verify skippedSent = 2 & NO duplicate send
         await page.getByRole('button', { name: 'Nhập Excel', exact: true }).click();
+        const initialInspect2 = page.waitForResponse(
+          (res) => res.url().includes('/api/excel/inspect') && res.status() === 200,
+        );
         await page.locator('[data-testid="excel-file-input"]').setInputFiles(xlsxPath);
+        await initialInspect2;
         await page.locator('[data-testid="excel-mode-select"]').waitFor({ timeout: 10_000 });
         await page.locator('[data-testid="excel-mode-select"]').selectOption('multi_sheet');
 
-        const inspectPromise2 = page.waitForResponse(
-          (res) => res.url().includes('/api/excel/inspect') && res.status() === 200,
-        );
-        await page.locator('[data-testid="excel-header-row-input"]').fill('2');
-        await inspectPromise2;
+        if ((await page.locator('[data-testid="excel-header-row-input"]').inputValue()) !== '2') {
+          const inspectPromise2 = page.waitForResponse(
+            (res) => res.url().includes('/api/excel/inspect') && res.status() === 200,
+          );
+          await page.locator('[data-testid="excel-header-row-input"]').fill('2');
+          await inspectPromise2;
+        }
         await page.locator('[data-testid="excel-map-lesson_date"] option[value="Ngày dạy"]').waitFor({
           state: 'attached',
           timeout: 10_000,

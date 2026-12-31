@@ -183,7 +183,7 @@ export function ClassesView() {
     <section>
       <div className="page-header">
         <div>
-          <h2 className="page-title">Quản lý lớp học &amp; nhóm Zalo</h2>
+          <h1 className="page-title">Quản lý lớp học &amp; nhóm Zalo</h1>
           <p className="page-desc">
             Gắn mỗi lớp với đúng tên nhóm Zalo và giờ kết thúc mặc định.
           </p>

@@ -5,6 +5,7 @@ import { ClassesView } from './core/ClassesView.js';
 import { ConfirmModal } from './core/ConfirmModal.js';
 import { DataManagerModal } from './core/DataManagerModal.js';
 import { isDesktopEnvironment } from './core/desktopBridge.js';
+import { ErrorBoundary } from './core/ErrorBoundary.js';
 import { LoginView } from './core/LoginView.js';
 import { ExcelFeature } from './features/excel/index.js';
 import { QueueFeature } from './features/queue/index.js';
@@ -195,7 +196,7 @@ export function App() {
 
       <main className="app-main">
         {zaloMode === 'dry-run' && (
-          <div className="dry-run-banner" role="alert" data-testid="dry-run-warning-banner">
+          <div className="dry-run-banner" role="status" data-testid="dry-run-warning-banner">
             <span className="dry-run-banner-text">
               ⚠️ Đang ở chế độ <strong>CHẠY THỬ (Dry-run)</strong>: lịch đến giờ sẽ chỉ mô phỏng,{' '}
               <strong>KHÔNG gửi tin vào Zalo thật</strong>.
@@ -223,30 +224,32 @@ export function App() {
             </button>
           </div>
         )}
-        {activeTab === 'today' && (
-          <TodayFeature
-            key={`today-${dataVersion}`}
-            onNavigate={handleNavigate}
-            onOpenDataManager={() => setDataManagerOpen(true)}
-            onDataChanged={handleDataChanged}
-            onModeChange={(mode) => setZaloMode(mode)}
-          />
-        )}
-        {activeTab === 'queue' && (
-          <QueueFeature
-            key={`queue-${dataVersion}-${queueInitialStatus}`}
-            initialStatus={queueInitialStatus}
-          />
-        )}
-        {activeTab === 'excel' && <ExcelFeature key={`excel-${dataVersion}`} />}
-        {activeTab === 'classes' && <ClassesView key={`classes-${dataVersion}`} />}
-        {activeTab === 'templates' && <TemplatesFeature key={`templates-${dataVersion}`} />}
-        {activeTab === 'zalo' && (
-          <ZaloFeature
-            key={`zalo-${dataVersion}`}
-            onModeChange={(mode) => setZaloMode(mode)}
-          />
-        )}
+        <ErrorBoundary key={activeTab} fallbackTitle="Đã xảy ra lỗi khi hiển thị mục này">
+          {activeTab === 'today' && (
+            <TodayFeature
+              key={`today-${dataVersion}`}
+              onNavigate={handleNavigate}
+              onOpenDataManager={() => setDataManagerOpen(true)}
+              onDataChanged={handleDataChanged}
+              onModeChange={(mode) => setZaloMode(mode)}
+            />
+          )}
+          {activeTab === 'queue' && (
+            <QueueFeature
+              key={`queue-${dataVersion}-${queueInitialStatus}`}
+              initialStatus={queueInitialStatus}
+            />
+          )}
+          {activeTab === 'excel' && <ExcelFeature key={`excel-${dataVersion}`} />}
+          {activeTab === 'classes' && <ClassesView key={`classes-${dataVersion}`} />}
+          {activeTab === 'templates' && <TemplatesFeature key={`templates-${dataVersion}`} />}
+          {activeTab === 'zalo' && (
+            <ZaloFeature
+              key={`zalo-${dataVersion}`}
+              onModeChange={(mode) => setZaloMode(mode)}
+            />
+          )}
+        </ErrorBoundary>
       </main>
 
       <DataManagerModal

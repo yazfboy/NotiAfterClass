@@ -25,9 +25,7 @@
     "exceljs": "^4.4.0",
     "express": "^5.1.0",
     "multer": "^2.0.0",
-    "playwright": "^1.56.0",
-    "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "playwright": "^1.56.0"
   },
   "devDependencies": {
     "@types/express": "^5.0.3",
@@ -38,6 +36,8 @@
     "@vitejs/plugin-react": "^4.5.0",
     "electron": "^45.8.2",
     "electron-builder": "^26.18.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
     "tsx": "^4.20.0",
     "typescript": "^5.8.3",
     "vite": "^6.3.5"

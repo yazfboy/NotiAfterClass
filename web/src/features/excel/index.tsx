@@ -128,6 +128,7 @@ export function ExcelFeature() {
   const [sheetName, setSheetName] = useState<string>('');
   const [selectedSheets, setSelectedSheets] = useState<string[]>([]);
   const [headerRow, setHeaderRow] = useState<number>(1);
+  const [headerRowDraft, setHeaderRowDraft] = useState<string>('1');
   const [mapping, setMapping] = useState<ExcelColumnMapping>({ ...EMPTY_MAPPING });
   const [mappingTouched, setMappingTouched] = useState(false);
 
@@ -175,7 +176,13 @@ export function ExcelFeature() {
 
   async function runInspect(
     file: File,
-    opts: { sheetName?: string; headerRow?: number; applySuggestedMode?: boolean; applySuggestedMapping?: boolean } = {},
+    opts: {
+      sheetName?: string;
+      headerRow?: number;
+      applySuggestedMode?: boolean;
+      applySuggestedMapping?: boolean;
+      resetSelectedSheets?: boolean;
+    } = {},
   ) {
     const reqId = ++inspectReqIdRef.current;
     setInspecting(true);
@@ -195,8 +202,19 @@ export function ExcelFeature() {
       }
       if (opts.headerRow === undefined) {
         setHeaderRow(data.header_row);
+        setHeaderRowDraft(String(data.header_row));
       }
-      setSelectedSheets(data.sheets.filter((s) => !s.is_guide).map((s) => s.name));
+      if (opts.resetSelectedSheets) {
+        setSelectedSheets(data.sheets.filter((s) => !s.is_guide).map((s) => s.name));
+      } else {
+        setSelectedSheets((prev) => {
+          const validNames = new Set(data.sheets.map((s) => s.name));
+          const preserved = prev.filter((name) => validNames.has(name));
+          return preserved.length > 0
+            ? preserved
+            : data.sheets.filter((s) => !s.is_guide).map((s) => s.name);
+        });
+      }
       if (opts.applySuggestedMapping) {
         setMapping({ ...EMPTY_MAPPING, ...data.suggested_mapping });
         setMappingTouched(false);
@@ -228,11 +246,13 @@ export function ExcelFeature() {
           headerRow: preset.header_row,
           applySuggestedMode: false,
           applySuggestedMapping: false,
+          resetSelectedSheets: true,
         });
       } else {
         void runInspect(file, {
           applySuggestedMode: true,
           applySuggestedMapping: true,
+          resetSelectedSheets: true,
         });
       }
     } else {
@@ -266,7 +286,10 @@ export function ExcelFeature() {
   }
 
   function handleHeaderRowChange(raw: string) {
-    const parsed = Number(raw);
+    setHeaderRowDraft(raw);
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const parsed = Number(trimmed);
     if (!Number.isInteger(parsed) || parsed < 1 || parsed > 50) return;
     setHeaderRow(parsed);
     setPreview(null);
@@ -276,7 +299,18 @@ export function ExcelFeature() {
         headerRow: parsed,
         applySuggestedMode: false,
         applySuggestedMapping: !selectedPresetId && !mappingTouched,
+        resetSelectedSheets: false,
       });
+    }
+  }
+
+  function handleHeaderRowBlur() {
+    const trimmed = headerRowDraft.trim();
+    const parsed = Number(trimmed);
+    if (!trimmed || !Number.isInteger(parsed) || parsed < 1 || parsed > 50) {
+      setHeaderRowDraft(String(headerRow));
+    } else {
+      setHeaderRowDraft(String(parsed));
     }
   }
 
@@ -305,6 +339,7 @@ export function ExcelFeature() {
         setMode(inspectData.suggested_mode);
         setSheetName(inspectData.active_sheet);
         setHeaderRow(inspectData.header_row);
+        setHeaderRowDraft(String(inspectData.header_row));
         setMapping({ ...EMPTY_MAPPING, ...inspectData.suggested_mapping });
       } else {
         setMapping({ ...EMPTY_MAPPING });
@@ -318,6 +353,7 @@ export function ExcelFeature() {
     setMode(preset.mode);
     setSheetName(preset.sheet_name ?? '');
     setHeaderRow(preset.header_row);
+    setHeaderRowDraft(String(preset.header_row));
     setMapping({ ...EMPTY_MAPPING, ...preset.column_mapping });
     setPresetName(preset.name);
     setMappingTouched(true);
@@ -469,7 +505,7 @@ export function ExcelFeature() {
     <section>
       <div className="page-header">
         <div>
-          <h2 className="page-title">Nhập dữ liệu từ Excel</h2>
+          <h1 className="page-title">Nhập dữ liệu từ Excel</h1>
           <p className="page-desc">
             Chọn file .xlsx (1 sheet chung hoặc nhiều sheet theo từng lớp). Các buổi đã gửi sẽ luôn được giữ nguyên.
           </p>
@@ -542,8 +578,9 @@ export function ExcelFeature() {
                 type="number"
                 min={1}
                 max={50}
-                value={headerRow}
+                value={headerRowDraft}
                 onChange={(e) => handleHeaderRowChange(e.target.value)}
+                onBlur={handleHeaderRowBlur}
               />
             </div>
 
@@ -580,10 +617,10 @@ export function ExcelFeature() {
           </div>
 
           {mode === 'multi_sheet' && inspectData && inspectData.sheets.length > 0 && (
-            <div style={{ marginTop: 14 }}>
-              <div style={{ fontSize: '0.86rem', fontWeight: 600, marginBottom: 8 }}>
+            <fieldset className="excel-fieldset" style={{ marginTop: 14 }}>
+              <legend className="excel-legend">
                 Chọn các sheet cần nhập (tên sheet sẽ khớp với tên lớp):
-              </div>
+              </legend>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
                 {inspectData.sheets.map((s) => {
                   const checked = selectedSheets.includes(s.name);
@@ -615,7 +652,7 @@ export function ExcelFeature() {
                   );
                 })}
               </div>
-            </div>
+            </fieldset>
           )}
         </div>
 
@@ -867,10 +904,54 @@ export function ExcelFeature() {
                   <tbody>
                     {preview.items.map((item) => {
                       const badge = ACTION_BADGES[item.action];
+                      const existingSt = item.existing_status
+                        ? (STATUS_LABELS[item.existing_status] ?? {
+                            label: item.existing_status,
+                            className: 'badge badge-muted',
+                          })
+                        : null;
+                      const nextSt = item.next_status
+                        ? (STATUS_LABELS[item.next_status] ?? {
+                            label: item.next_status,
+                            className: 'badge badge-muted',
+                          })
+                        : null;
+                      const existingNeedsCaution =
+                        item.existing_status === 'overdue' ||
+                        item.existing_status === 'failed' ||
+                        item.existing_status === 'cancelled' ||
+                        item.existing_status === 'postponed';
                       return (
                         <tr key={`${item.sheet}-${item.row}-${item.class_id}-${item.lesson_date}-${item.slot_index}`}>
                           <td>
-                            <span className={badge.className}>{badge.label}</span>
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-start' }}>
+                              <span className={badge.className}>{badge.label}</span>
+                              {existingSt && (
+                                <span
+                                  className={existingNeedsCaution ? 'badge badge-danger-soft' : existingSt.className}
+                                  title="Trạng thái hiện tại của buổi học trong hệ thống"
+                                >
+                                  Hiện: {existingSt.label}
+                                </span>
+                              )}
+                              {nextSt && item.action !== 'skippedSent' && (
+                                <span
+                                  className={nextSt.className}
+                                  title="Trạng thái sau khi nhập file Excel"
+                                >
+                                  Sau: {nextSt.label}
+                                </span>
+                              )}
+                              {item.has_custom_message && (
+                                <span
+                                  className="badge badge-warning"
+                                  data-testid="preview-custom-message-warning"
+                                  title="Buổi học này đang có tin nhắn sửa tay — tin sửa tay sẽ ghi đè nội dung nhập từ Excel"
+                                >
+                                  ⚠ Có sửa tay
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td>
                             {item.sheet} · #{item.row}
@@ -883,9 +964,9 @@ export function ExcelFeature() {
                           </td>
                           <td>{item.end_time}</td>
                           <td>
-                            <div>{item.topic}</div>
+                            <div className="excel-preview-topic">{item.topic}</div>
                             {(item.homework || item.notes) && (
-                              <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                              <div className="excel-preview-meta">
                                 {item.homework ? `BT: ${item.homework}` : ''}
                                 {item.homework && item.notes ? ' · ' : ''}
                                 {item.notes ? `Lời dặn: ${item.notes}` : ''}

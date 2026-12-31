@@ -9,15 +9,38 @@ import {
   type ZaloSendResult,
 } from '../../../../shared/src/contracts.js';
 import { getClassById } from '../../core/classes.js';
-import type { AppContext, ModuleDefinition } from '../../core/context.js';
+import { tryAcquireSharedOp, type AppContext, type ModuleDefinition } from '../../core/context.js';
+import { runInTransaction } from '../../core/db.js';
 import { HttpError } from '../../core/errors.js';
-import { addMinutes, vietnamLocalToDate } from '../../core/time.js';
+import { addMinutes, isValidIsoDate, vietnamLocalToDate } from '../../core/time.js';
 import { getEffectiveTemplateBody, renderLessonMessage } from '../templates/index.js';
 
 const HHMM_REGEX = /^([01]\d|2[0-3]):([0-5]\d)$/;
-const DATE_ISO_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 const LOCAL_DATETIME_REGEX = /^(\d{4}-\d{2}-\d{2})[T\s](\d{2}:\d{2})(?::(\d{2}))?$/;
 const HAS_TIMEZONE_REGEX = /(?:Z|[+-]\d{2}:\d{2})$/i;
+const ISO_DATE_PREFIX_REGEX = /^(\d{4}-\d{2}-\d{2})T/;
+
+const MAX_TOPIC_LENGTH = 500;
+const MAX_HOMEWORK_LENGTH = 2000;
+const MAX_NOTES_LENGTH = 2000;
+const MAX_CUSTOM_MESSAGE_LENGTH = 4000;
+
+/**
+ * FIX-05: Recover lessons stuck in 'sending' from a previous crash/restart.
+ * Marks them as 'failed' with a clear Vietnamese message — never auto-resets to 'scheduled'.
+ */
+export function recoverStuckSendingLessons(db: DatabaseSync, nowIso: string): number {
+  const res = db
+    .prepare(
+      `UPDATE lessons
+       SET status = 'failed',
+           last_error = 'Tiến trình gửi bị gián đoạn do ứng dụng khởi động lại. Vui lòng kiểm tra nhóm Zalo trước khi gửi lại.',
+           updated_at = ?
+       WHERE status = 'sending'`,
+    )
+    .run(nowIso);
+  return Number(res.changes);
+}
 
 // Shared per-database in-process single-flight lock so Scheduler & HTTP routes
 // always coordinate on the exact same Set<number>.
@@ -183,6 +206,10 @@ export function parseScheduledSendAt(raw: unknown): string {
 
   let parsed: Date;
   if (HAS_TIMEZONE_REGEX.test(str)) {
+    const isoPrefix = ISO_DATE_PREFIX_REGEX.exec(str);
+    if (!isoPrefix || !isValidIsoDate(isoPrefix[1])) {
+      throw new HttpError(400, 'Ngày trong thời gian gửi dự kiến không hợp lệ.', 'VALIDATION_ERROR');
+    }
     parsed = new Date(str);
   } else {
     const localMatch = LOCAL_DATETIME_REGEX.exec(str);
@@ -192,6 +219,9 @@ export function parseScheduledSendAt(raw: unknown): string {
         'Thời gian gửi dự kiến phải theo định dạng YYYY-MM-DDTHH:mm (giờ VN) hoặc ISO 8601.',
         'VALIDATION_ERROR',
       );
+    }
+    if (!isValidIsoDate(localMatch[1])) {
+      throw new HttpError(400, 'Ngày trong thời gian gửi dự kiến không hợp lệ.', 'VALIDATION_ERROR');
     }
     const sec = localMatch[3] ?? '00';
     parsed = new Date(`${localMatch[1]}T${localMatch[2]}:${sec}+07:00`);
@@ -269,274 +299,303 @@ export async function sendLessonById(
 ): Promise<SendLessonOutcome> {
   const source = options.source ?? 'manual';
   const confirmOverdue = Boolean(options.confirmOverdue || source === 'retry');
+  const runMode = ctx.config.zaloMode;
   const inFlight = getInFlightSet(ctx.db);
 
-  const lesson = getLessonById(ctx.db, lessonId);
-  if (!lesson) {
-    return {
-      ok: false,
-      status: 404,
-      code: 'LESSON_NOT_FOUND',
-      error: 'Không tìm thấy buổi học.',
-    };
-  }
-
-  if (lesson.status === 'sent') {
-    return {
-      ok: false,
-      status: 409,
-      code: 'ALREADY_SENT',
-      error: 'Buổi học này đã được gửi trước đó.',
-      lesson,
-    };
-  }
-
-  if (lesson.status === 'cancelled') {
-    return {
-      ok: false,
-      status: 409,
-      code: 'LESSON_CANCELLED',
-      error: 'Buổi học đã bị hủy, không thể gửi.',
-      lesson,
-    };
-  }
-
-  if (source === 'scheduler' && lesson.status !== 'scheduled') {
-    return {
-      ok: false,
-      status: 409,
-      code: 'INVALID_STATUS',
-      error: 'Chỉ tự động gửi buổi học ở trạng thái Chờ gửi (scheduled).',
-      lesson,
-    };
-  }
-
-  if (source === 'approve' && lesson.status !== 'pending_approval') {
-    return {
-      ok: false,
-      status: 409,
-      code: 'INVALID_STATUS',
-      error: 'Chỉ duyệt gửi được buổi học đang ở trạng thái Chờ duyệt (pending_approval).',
-      lesson,
-    };
-  }
-
-  if (lesson.status === 'overdue' && !confirmOverdue) {
-    return {
-      ok: false,
-      status: 409,
-      code: 'OVERDUE_CONFIRM_REQUIRED',
-      error: 'Buổi học đã quá hạn. Vui lòng xác nhận gửi lại trước khi gửi.',
-      lesson,
-    };
-  }
-
-  // Layer 1: In-process single-flight lock shared across Scheduler & HTTP routes
-  if (inFlight.has(lessonId)) {
+  const releaseActiveOp = tryAcquireSharedOp(ctx.db);
+  if (!releaseActiveOp) {
     return {
       ok: false,
       status: 409,
       code: 'SEND_IN_PROGRESS',
-      error: 'Buổi học này đang được gửi. Vui lòng không bấm lại.',
-      lesson,
+      error: 'Hệ thống đang chuyển chế độ Zalo hoặc đặt lại dữ liệu. Vui lòng thử lại sau.',
     };
   }
-  inFlight.add(lessonId);
 
   try {
-    // Layer 2: Atomic claim in SQLite
-    const claimTs = ctx.now().toISOString();
-    const claimSql =
-      source === 'scheduler'
-        ? `UPDATE lessons
-           SET status = 'sending', attempts = attempts + 1, updated_at = ?
-           WHERE id = ? AND status = 'scheduled'`
-        : source === 'approve'
-          ? `UPDATE lessons
-             SET status = 'sending', attempts = attempts + 1, updated_at = ?
-             WHERE id = ? AND status = 'pending_approval'`
-          : `UPDATE lessons
-             SET status = 'sending', attempts = attempts + 1, updated_at = ?
-             WHERE id = ? AND status NOT IN ('sent', 'sending', 'cancelled')`;
+    const lesson = getLessonById(ctx.db, lessonId);
+    if (!lesson) {
+      return {
+        ok: false,
+        status: 404,
+        code: 'LESSON_NOT_FOUND',
+        error: 'Không tìm thấy buổi học.',
+      };
+    }
 
-    const claimResult = ctx.db.prepare(claimSql).run(claimTs, lessonId);
+    if (lesson.status === 'sent') {
+      return {
+        ok: false,
+        status: 409,
+        code: 'ALREADY_SENT',
+        error: 'Buổi học này đã được gửi trước đó.',
+        lesson,
+      };
+    }
 
-    if (Number(claimResult.changes) !== 1) {
-      const current = getLessonById(ctx.db, lessonId);
-      if (current?.status === 'sent') {
-        return {
-          ok: false,
-          status: 409,
-          code: 'ALREADY_SENT',
-          error: 'Buổi học này đã được gửi trước đó.',
-          lesson: current,
-        };
-      }
-      if (current?.status === 'sending') {
-        return {
-          ok: false,
-          status: 409,
-          code: 'SEND_IN_PROGRESS',
-          error: 'Buổi học này đang được gửi.',
-          lesson: current,
-        };
-      }
-      if (current?.status === 'cancelled') {
-        return {
-          ok: false,
-          status: 409,
-          code: 'LESSON_CANCELLED',
-          error: 'Buổi học đã bị hủy, không thể gửi.',
-          lesson: current,
-        };
-      }
+    if (lesson.status === 'cancelled') {
+      return {
+        ok: false,
+        status: 409,
+        code: 'LESSON_CANCELLED',
+        error: 'Buổi học đã bị hủy, không thể gửi.',
+        lesson,
+      };
+    }
+
+    if (source === 'scheduler' && lesson.status !== 'scheduled') {
       return {
         ok: false,
         status: 409,
         code: 'INVALID_STATUS',
-        error: 'Không thể gửi buổi học ở trạng thái hiện tại.',
-        lesson: current,
+        error: 'Chỉ tự động gửi buổi học ở trạng thái Chờ gửi (scheduled).',
+        lesson,
       };
     }
 
-    // Resolve the latest message right at send time so active class/global templates always apply
-    const hasCustomMessage = Boolean(lesson.custom_message && lesson.custom_message.trim());
-    let messageToSend: string;
-    if (hasCustomMessage) {
-      messageToSend = lesson.custom_message!.trim();
-    } else {
-      const effectiveTemplate = getEffectiveTemplateBody(ctx.db, lesson.class_id);
-      messageToSend = renderLessonMessage(
-        {
-          className: lesson.class_name ?? String(lesson.class_id),
-          lessonDate: lesson.lesson_date,
-          topic: lesson.topic,
-          homework: lesson.homework,
-          notes: lesson.notes,
-          endTime: lesson.end_time,
-        },
-        effectiveTemplate,
-      );
-      if (messageToSend !== lesson.rendered_message) {
-        ctx.db
-          .prepare('UPDATE lessons SET rendered_message = ? WHERE id = ?')
-          .run(messageToSend, lessonId);
-      }
+    if (source === 'approve' && lesson.status !== 'pending_approval') {
+      return {
+        ok: false,
+        status: 409,
+        code: 'INVALID_STATUS',
+        error: 'Chỉ duyệt gửi được buổi học đang ở trạng thái Chờ duyệt (pending_approval).',
+        lesson,
+      };
     }
 
-    const groupName = (lesson.zalo_group_name ?? '').trim();
+    if (source === 'retry' && lesson.status !== 'failed' && lesson.status !== 'overdue') {
+      return {
+        ok: false,
+        status: 409,
+        code: 'INVALID_STATUS',
+        error: 'Chỉ có thể gửi lại buổi học ở trạng thái Thất bại (failed) hoặc Quá hạn (overdue).',
+        lesson,
+      };
+    }
 
-    let sendResult: ZaloSendResult;
+    if (lesson.status === 'overdue' && !confirmOverdue) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'OVERDUE_CONFIRM_REQUIRED',
+        error: 'Buổi học đã quá hạn. Vui lòng xác nhận gửi lại trước khi gửi.',
+        lesson,
+      };
+    }
+
+    // Layer 1: In-process single-flight lock shared across Scheduler & HTTP routes
+    if (inFlight.has(lessonId)) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'SEND_IN_PROGRESS',
+        error: 'Buổi học này đang được gửi. Vui lòng không bấm lại.',
+        lesson,
+      };
+    }
+    inFlight.add(lessonId);
+
     try {
-      sendResult = await ctx.zaloSender.sendMessage({
-        groupName,
-        message: messageToSend,
-        lessonId: lesson.id,
-        classId: lesson.class_id,
-      });
-    } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : String(err);
-      const failTs = ctx.now().toISOString();
+      // Layer 2: Atomic claim in SQLite
+      const claimTs = ctx.now().toISOString();
+      const claimSql =
+        source === 'scheduler'
+          ? `UPDATE lessons
+             SET status = 'sending', attempts = attempts + 1, updated_at = ?
+             WHERE id = ? AND status = 'scheduled'`
+          : source === 'approve'
+            ? `UPDATE lessons
+               SET status = 'sending', attempts = attempts + 1, updated_at = ?
+               WHERE id = ? AND status = 'pending_approval'`
+            : source === 'retry'
+              ? `UPDATE lessons
+                 SET status = 'sending', attempts = attempts + 1, updated_at = ?
+                 WHERE id = ? AND status IN ('failed', 'overdue')`
+              : `UPDATE lessons
+                 SET status = 'sending', attempts = attempts + 1, updated_at = ?
+                 WHERE id = ? AND status NOT IN ('sent', 'sending', 'cancelled')`;
+
+      const claimResult = ctx.db.prepare(claimSql).run(claimTs, lessonId);
+
+      if (Number(claimResult.changes) !== 1) {
+        const current = getLessonById(ctx.db, lessonId);
+        if (current?.status === 'sent') {
+          return {
+            ok: false,
+            status: 409,
+            code: 'ALREADY_SENT',
+            error: 'Buổi học này đã được gửi trước đó.',
+            lesson: current,
+          };
+        }
+        if (current?.status === 'sending') {
+          return {
+            ok: false,
+            status: 409,
+            code: 'SEND_IN_PROGRESS',
+            error: 'Buổi học này đang được gửi.',
+            lesson: current,
+          };
+        }
+        if (current?.status === 'cancelled') {
+          return {
+            ok: false,
+            status: 409,
+            code: 'LESSON_CANCELLED',
+            error: 'Buổi học đã bị hủy, không thể gửi.',
+            lesson: current,
+          };
+        }
+        return {
+          ok: false,
+          status: 409,
+          code: 'INVALID_STATUS',
+          error: 'Không thể gửi buổi học ở trạng thái hiện tại.',
+          lesson: current,
+        };
+      }
+
+      // Resolve the latest message right at send time so active class/global templates always apply
+      const hasCustomMessage = Boolean(lesson.custom_message && lesson.custom_message.trim());
+      let messageToSend: string;
+      if (hasCustomMessage) {
+        messageToSend = lesson.custom_message!.trim();
+      } else {
+        const effectiveTemplate = getEffectiveTemplateBody(ctx.db, lesson.class_id);
+        messageToSend = renderLessonMessage(
+          {
+            className: lesson.class_name ?? String(lesson.class_id),
+            lessonDate: lesson.lesson_date,
+            topic: lesson.topic,
+            homework: lesson.homework,
+            notes: lesson.notes,
+            endTime: lesson.end_time,
+          },
+          effectiveTemplate,
+        );
+        if (messageToSend !== lesson.rendered_message) {
+          ctx.db
+            .prepare('UPDATE lessons SET rendered_message = ? WHERE id = ?')
+            .run(messageToSend, lessonId);
+        }
+      }
+
+      const groupName = (lesson.zalo_group_name ?? '').trim();
+
+      let sendResult: ZaloSendResult;
+      try {
+        sendResult = await ctx.zaloSender.sendMessage({
+          groupName,
+          message: messageToSend,
+          lessonId: lesson.id,
+          classId: lesson.class_id,
+        });
+      } catch (err) {
+        const errorMessage = err instanceof Error ? err.message : String(err);
+        const failTs = ctx.now().toISOString();
+        ctx.db
+          .prepare(
+            `UPDATE lessons
+             SET status = 'failed', last_error = ?, updated_at = ?
+             WHERE id = ?`,
+          )
+          .run(errorMessage, failTs, lessonId);
+
+        insertSendLog(ctx.db, {
+          lesson_id: lesson.id,
+          class_id: lesson.class_id,
+          zalo_group_name: groupName,
+          message: messageToSend,
+          mode: runMode,
+          dry_run: runMode === 'dry-run',
+          status: 'failed',
+          error_code: 'SEND_FAILED',
+          error_message: errorMessage,
+          screenshot_path: null,
+          created_at: failTs,
+        });
+
+        return {
+          ok: false,
+          status: 502,
+          code: 'SEND_FAILED',
+          error: errorMessage,
+          lesson: getLessonById(ctx.db, lessonId),
+        };
+      }
+
+      const doneTs = ctx.now().toISOString();
+
+      if (sendResult.ok) {
+        const sentAt = sendResult.sent_at ?? doneTs;
+        ctx.db
+          .prepare(
+            `UPDATE lessons
+             SET status = 'sent', sent_at = ?, last_error = NULL, updated_at = ?
+             WHERE id = ?`,
+          )
+          .run(sentAt, doneTs, lessonId);
+
+        insertSendLog(ctx.db, {
+          lesson_id: lesson.id,
+          class_id: lesson.class_id,
+          zalo_group_name: sendResult.matched_group ?? groupName,
+          message: messageToSend,
+          mode: sendResult.mode,
+          dry_run: sendResult.dry_run,
+          status: 'sent',
+          error_code: null,
+          error_message: null,
+          screenshot_path: sendResult.screenshot_path ?? null,
+          created_at: doneTs,
+        });
+
+        return {
+          ok: true,
+          status: 200,
+          lesson: getLessonById(ctx.db, lessonId)!,
+          sendResult,
+        };
+      }
+
+      const errCode = sendResult.error_code ?? 'SEND_FAILED';
+      const errMsg = sendResult.error_message ?? 'Không thể gửi tin nhắn qua Zalo.';
       ctx.db
         .prepare(
           `UPDATE lessons
            SET status = 'failed', last_error = ?, updated_at = ?
            WHERE id = ?`,
         )
-        .run(errorMessage, failTs, lessonId);
+        .run(errMsg, doneTs, lessonId);
 
       insertSendLog(ctx.db, {
         lesson_id: lesson.id,
         class_id: lesson.class_id,
         zalo_group_name: groupName,
         message: messageToSend,
-        mode: ctx.config.zaloMode,
-        dry_run: ctx.config.zaloMode === 'dry-run',
-        status: 'failed',
-        error_code: 'SEND_FAILED',
-        error_message: errorMessage,
-        screenshot_path: null,
-        created_at: failTs,
-      });
-
-      return {
-        ok: false,
-        status: 502,
-        code: 'SEND_FAILED',
-        error: errorMessage,
-        lesson: getLessonById(ctx.db, lessonId),
-      };
-    }
-
-    const doneTs = ctx.now().toISOString();
-
-    if (sendResult.ok) {
-      const sentAt = sendResult.sent_at ?? doneTs;
-      ctx.db
-        .prepare(
-          `UPDATE lessons
-           SET status = 'sent', sent_at = ?, last_error = NULL, updated_at = ?
-           WHERE id = ?`,
-        )
-        .run(sentAt, doneTs, lessonId);
-
-      insertSendLog(ctx.db, {
-        lesson_id: lesson.id,
-        class_id: lesson.class_id,
-        zalo_group_name: sendResult.matched_group ?? groupName,
-        message: messageToSend,
         mode: sendResult.mode,
         dry_run: sendResult.dry_run,
-        status: 'sent',
-        error_code: null,
-        error_message: null,
+        status: 'failed',
+        error_code: errCode,
+        error_message: errMsg,
         screenshot_path: sendResult.screenshot_path ?? null,
         created_at: doneTs,
       });
 
+      const httpStatus = errCode === 'GROUP_NOT_FOUND' || errCode === 'AMBIGUOUS_GROUP' ? 422 : 502;
       return {
-        ok: true,
-        status: 200,
-        lesson: getLessonById(ctx.db, lessonId)!,
+        ok: false,
+        status: httpStatus,
+        code: errCode,
+        error: errMsg,
+        lesson: getLessonById(ctx.db, lessonId),
         sendResult,
       };
+    } finally {
+      inFlight.delete(lessonId);
     }
-
-    const errCode = sendResult.error_code ?? 'SEND_FAILED';
-    const errMsg = sendResult.error_message ?? 'Không thể gửi tin nhắn qua Zalo.';
-    ctx.db
-      .prepare(
-        `UPDATE lessons
-         SET status = 'failed', last_error = ?, updated_at = ?
-         WHERE id = ?`,
-      )
-      .run(errMsg, doneTs, lessonId);
-
-    insertSendLog(ctx.db, {
-      lesson_id: lesson.id,
-      class_id: lesson.class_id,
-      zalo_group_name: groupName,
-      message: messageToSend,
-      mode: sendResult.mode,
-      dry_run: sendResult.dry_run,
-      status: 'failed',
-      error_code: errCode,
-      error_message: errMsg,
-      screenshot_path: sendResult.screenshot_path ?? null,
-      created_at: doneTs,
-    });
-
-    const httpStatus = errCode === 'GROUP_NOT_FOUND' || errCode === 'AMBIGUOUS_GROUP' ? 422 : 502;
-    return {
-      ok: false,
-      status: httpStatus,
-      code: errCode,
-      error: errMsg,
-      lesson: getLessonById(ctx.db, lessonId),
-      sendResult,
-    };
   } finally {
-    inFlight.delete(lessonId);
+    releaseActiveOp();
   }
 }
 
@@ -576,8 +635,8 @@ export function createLessonsModule(ctx: AppContext): ModuleDefinition {
 
     if (req.query.date !== undefined && req.query.date !== '') {
       const rawDate = String(req.query.date).trim();
-      if (!DATE_ISO_REGEX.test(rawDate)) {
-        throw new HttpError(400, 'Ngày lọc phải theo định dạng YYYY-MM-DD.', 'VALIDATION_ERROR');
+      if (!isValidIsoDate(rawDate)) {
+        throw new HttpError(400, 'Ngày lọc phải là ngày hợp lệ theo định dạng YYYY-MM-DD.', 'VALIDATION_ERROR');
       }
       filters.date = rawDate;
     }
@@ -617,7 +676,11 @@ export function createLessonsModule(ctx: AppContext): ModuleDefinition {
       if (typeof input.topic !== 'string' || !input.topic.trim()) {
         throw new HttpError(400, 'Nội dung buổi học không được để trống.', 'VALIDATION_ERROR');
       }
-      nextTopic = input.topic.trim();
+      const trimmed = input.topic.trim();
+      if (trimmed.length > MAX_TOPIC_LENGTH) {
+        throw new HttpError(400, `Nội dung buổi học không được vượt quá ${MAX_TOPIC_LENGTH} ký tự.`, 'VALIDATION_ERROR');
+      }
+      nextTopic = trimmed;
     }
 
     let nextHomework = existing.homework;
@@ -625,7 +688,11 @@ export function createLessonsModule(ctx: AppContext): ModuleDefinition {
       if (input.homework === null) {
         nextHomework = '';
       } else if (typeof input.homework === 'string') {
-        nextHomework = input.homework.trim();
+        const trimmed = input.homework.trim();
+        if (trimmed.length > MAX_HOMEWORK_LENGTH) {
+          throw new HttpError(400, `Bài tập về nhà không được vượt quá ${MAX_HOMEWORK_LENGTH} ký tự.`, 'VALIDATION_ERROR');
+        }
+        nextHomework = trimmed;
       } else {
         throw new HttpError(400, 'Bài tập về nhà không hợp lệ.', 'VALIDATION_ERROR');
       }
@@ -636,7 +703,11 @@ export function createLessonsModule(ctx: AppContext): ModuleDefinition {
       if (input.notes === null) {
         nextNotes = '';
       } else if (typeof input.notes === 'string') {
-        nextNotes = input.notes.trim();
+        const trimmed = input.notes.trim();
+        if (trimmed.length > MAX_NOTES_LENGTH) {
+          throw new HttpError(400, `Lời dặn không được vượt quá ${MAX_NOTES_LENGTH} ký tự.`, 'VALIDATION_ERROR');
+        }
+        nextNotes = trimmed;
       } else {
         throw new HttpError(400, 'Lời dặn không hợp lệ.', 'VALIDATION_ERROR');
       }
@@ -668,6 +739,13 @@ export function createLessonsModule(ctx: AppContext): ModuleDefinition {
         nextCustomMessage = null;
       } else if (typeof input.custom_message === 'string') {
         const trimmed = input.custom_message.replace(/\r\n/g, '\n').trim();
+        if (trimmed.length > MAX_CUSTOM_MESSAGE_LENGTH) {
+          throw new HttpError(
+            400,
+            `Tin nhắn tùy chỉnh không được vượt quá ${MAX_CUSTOM_MESSAGE_LENGTH} ký tự.`,
+            'VALIDATION_ERROR',
+          );
+        }
         nextCustomMessage = trimmed.length > 0 ? trimmed : null;
       } else {
         throw new HttpError(400, 'Tin nhắn tùy chỉnh không hợp lệ.', 'VALIDATION_ERROR');
@@ -856,32 +934,50 @@ export function createLessonsModule(ctx: AppContext): ModuleDefinition {
 
   router.post('/:id/reopen-dry-run', (req: Request, res: Response) => {
     const id = parseId(String(req.params.id));
-    const existing = getLessonById(ctx.db, id);
-    if (!existing) {
-      throw new HttpError(404, 'Không tìm thấy buổi học.', 'LESSON_NOT_FOUND');
-    }
-    if (existing.status !== 'sent' || existing.last_send_dry_run !== true) {
-      throw new HttpError(
-        409,
-        'Chỉ có thể mở lại buổi học đã gửi ở chế độ Chạy thử (Dry-run).',
-        'NOT_DRY_RUN_SENT',
-      );
-    }
+    const body = (typeof req.body === 'object' && req.body !== null ? req.body : {}) as Record<string, unknown>;
+    const providedScheduledAt =
+      body.scheduled_send_at !== undefined && body.scheduled_send_at !== null && body.scheduled_send_at !== ''
+        ? parseScheduledSendAt(body.scheduled_send_at)
+        : null;
 
-    const nowIso = ctx.now().toISOString();
-    const resDb = ctx.db
-      .prepare(
-        `UPDATE lessons
-         SET status = 'scheduled', sent_at = NULL, last_error = NULL, updated_at = ?
-         WHERE id = ? AND status = 'sent'`,
-      )
-      .run(nowIso, id);
+    const reopenedLesson = runInTransaction(ctx.db, () => {
+      const existing = getLessonById(ctx.db, id);
+      if (!existing) {
+        throw new HttpError(404, 'Không tìm thấy buổi học.', 'LESSON_NOT_FOUND');
+      }
+      if (existing.status !== 'sent' || existing.last_send_dry_run !== true) {
+        throw new HttpError(
+          409,
+          'Chỉ có thể mở lại buổi học đã gửi ở chế độ Chạy thử (Dry-run).',
+          'NOT_DRY_RUN_SENT',
+        );
+      }
 
-    if (Number(resDb.changes) !== 1) {
-      throw new HttpError(409, 'Không thể mở lại buổi học ở trạng thái hiện tại.', 'INVALID_STATUS');
-    }
+      const cls = getClassById(ctx.db, existing.class_id);
+      const nextScheduledSendAt = providedScheduledAt ?? existing.scheduled_send_at;
+      const nowDate = ctx.now();
+      const nowIso = nowDate.toISOString();
+      const scheduledMs = new Date(nextScheduledSendAt).getTime();
+      const isPastDue = !Number.isNaN(scheduledMs) && scheduledMs <= nowDate.getTime();
+      const nextStatus: LessonStatus =
+        cls?.require_approval || isPastDue ? 'pending_approval' : 'scheduled';
 
-    res.status(200).json({ lesson: getLessonById(ctx.db, id) });
+      const resDb = ctx.db
+        .prepare(
+          `UPDATE lessons
+           SET status = ?, scheduled_send_at = ?, sent_at = NULL, last_error = NULL, updated_at = ?
+           WHERE id = ? AND status = 'sent'`,
+        )
+        .run(nextStatus, nextScheduledSendAt, nowIso, id);
+
+      if (Number(resDb.changes) !== 1) {
+        throw new HttpError(409, 'Không thể mở lại buổi học ở trạng thái hiện tại.', 'INVALID_STATUS');
+      }
+
+      return getLessonById(ctx.db, id);
+    });
+
+    res.status(200).json({ lesson: reopenedLesson });
   });
 
   router.delete('/', (req: Request, res: Response) => {

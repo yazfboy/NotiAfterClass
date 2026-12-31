@@ -5,8 +5,14 @@ services:
       dockerfile: Dockerfile
     container_name: notiafterclass
     restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    security_opt:
+      - "no-new-privileges:true"
+    mem_limit: 2g
+    pids_limit: 512
     ports:
-      - "${PORT:-3000}:3000"
+      - "127.0.0.1:${PORT:-3000}:3000"
     env_file:
       - .env
     environment:
@@ -19,8 +25,12 @@ services:
       ZALO_MODE: ${ZALO_MODE:-dry-run}
     volumes:
       - notiafterclass_data:/data
-      - notiafterclass_zalo_profile:/data/zalo-profile
     shm_size: "1gb"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     healthcheck:
       test:
         [
@@ -36,4 +46,3 @@ services:
 
 volumes:
   notiafterclass_data:
-  notiafterclass_zalo_profile:

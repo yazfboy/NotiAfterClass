@@ -15,4 +15,9 @@ playwright-report
 STATUS.md
 PLAN.md
 Idea_ThongBaoLopHoc_Zalo.md
+list.md
 tests
+release/
+desktop/
+electron-builder.yml
+tsconfig.desktop.json

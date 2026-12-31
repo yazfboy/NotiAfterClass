@@ -158,7 +158,7 @@ export function TodayFeature({
     return { scheduled, pendingApproval, sent, completed, attention };
   }, [lessons]);
 
-  const actionItems = useMemo(() => {
+  const { actionItems, totalActionItems } = useMemo(() => {
     const order: Record<string, number> = {
       pending_approval: 0,
       overdue: 1,
@@ -166,10 +166,17 @@ export function TodayFeature({
       scheduled: 3,
       sending: 4,
     };
-    return lessons
+    const allActionable = lessons
       .filter((l) => l.status in order)
-      .sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9) || a.scheduled_send_at.localeCompare(b.scheduled_send_at))
-      .slice(0, 6);
+      .sort(
+        (a, b) =>
+          (order[a.status] ?? 9) - (order[b.status] ?? 9) ||
+          a.scheduled_send_at.localeCompare(b.scheduled_send_at),
+      );
+    return {
+      actionItems: allActionable.slice(0, 6),
+      totalActionItems: allActionable.length,
+    };
   }, [lessons]);
 
   async function executeSwitchMode(targetMode: 'dry-run' | 'real') {
@@ -271,12 +278,22 @@ export function TodayFeature({
 
   async function handlePickExcel() {
     if (desktop) {
-      const picked = await desktop.pickExcelFile();
-      if (!picked) return;
-      const file = new File([picked.data], picked.name, {
-        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      });
-      await uploadExcelFile(file, picked.path);
+      try {
+        const picked = await desktop.pickExcelFile();
+        if (!picked) return;
+        const file = new File([picked.data], picked.name, {
+          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        });
+        await uploadExcelFile(file, picked.path);
+      } catch (err) {
+        setBanner({
+          type: 'error',
+          text:
+            err instanceof Error
+              ? `Không thể mở hộp thoại chọn file Excel: ${err.message}`
+              : 'Không thể mở hộp thoại chọn file Excel.',
+        });
+      }
       return;
     }
     fileInputRef.current?.click();
@@ -284,15 +301,25 @@ export function TodayFeature({
 
   async function handleReloadLastExcel() {
     if (!desktop || !lastExcelPath) return;
-    const res = await desktop.readExcelFile(lastExcelPath);
-    if (!res.ok || !res.data) {
-      setBanner({ type: 'error', text: res.error || 'Không đọc lại được file Excel gần nhất.' });
-      return;
+    try {
+      const res = await desktop.readExcelFile(lastExcelPath);
+      if (!res.ok || !res.data) {
+        setBanner({ type: 'error', text: res.error || 'Không đọc lại được file Excel gần nhất.' });
+        return;
+      }
+      const file = new File([res.data], res.name, {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      await uploadExcelFile(file, res.path);
+    } catch (err) {
+      setBanner({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? `Không thể đọc lại file Excel gần nhất: ${err.message}`
+            : 'Không thể đọc lại file Excel gần nhất.',
+      });
     }
-    const file = new File([res.data], res.name, {
-      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    });
-    await uploadExcelFile(file, res.path);
   }
 
   async function executeLessonAction(lesson: Lesson, action: 'send' | 'approve' | 'postpone' | 'retry') {
@@ -363,11 +390,12 @@ export function TodayFeature({
   }
 
   async function handleCopy(lesson: Lesson) {
+    const textToCopy = lesson.custom_message?.trim() || lesson.rendered_message;
     try {
-      await navigator.clipboard.writeText(lesson.rendered_message);
+      await navigator.clipboard.writeText(textToCopy);
     } catch {
       const ta = document.createElement('textarea');
-      ta.value = lesson.rendered_message;
+      ta.value = textToCopy;
       ta.style.position = 'fixed';
       ta.style.opacity = '0';
       document.body.appendChild(ta);
@@ -381,14 +409,39 @@ export function TodayFeature({
 
   async function handleToggleAutoStart(next: boolean) {
     if (!desktop) return;
-    const saved = await desktop.setAutoStart(next);
-    setAutoStart(saved);
-    setBanner({
-      type: 'info',
-      text: saved
-        ? 'Đã bật tự động khởi động cùng Windows.'
-        : 'Đã tắt tự động khởi động cùng Windows.',
-    });
+    try {
+      const saved = await desktop.setAutoStart(next);
+      setAutoStart(saved);
+      setBanner({
+        type: 'info',
+        text: saved
+          ? 'Đã bật tự động khởi động cùng Windows.'
+          : 'Đã tắt tự động khởi động cùng Windows.',
+      });
+    } catch (err) {
+      setBanner({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? `Không thể cập nhật tự động khởi động: ${err.message}`
+            : 'Không thể cập nhật tự động khởi động cùng Windows.',
+      });
+    }
+  }
+
+  async function handleOpenDataFolder() {
+    if (!desktop) return;
+    try {
+      await desktop.openDataFolder();
+    } catch (err) {
+      setBanner({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? `Không thể mở thư mục dữ liệu: ${err.message}`
+            : 'Không thể mở thư mục dữ liệu.',
+      });
+    }
   }
 
   const badge = zaloStatus
@@ -399,7 +452,7 @@ export function TodayFeature({
     <div className="today-page">
       <div className="page-header">
         <div>
-          <h2 className="page-title">Tổng quan hôm nay</h2>
+          <h1 className="page-title">Tổng quan hôm nay</h1>
           <p className="page-desc">
             Kéo-thả file Excel, kiểm tra lịch gửi và bật/tắt chế độ gửi Zalo thật ngay tại đây.
           </p>
@@ -426,7 +479,7 @@ export function TodayFeature({
       {banner && (
         <div
           className={`alert ${banner.type === 'success' ? 'alert-success' : banner.type === 'error' ? 'alert-error' : 'alert-info'}`}
-          role="status"
+          role={banner.type === 'error' ? 'alert' : 'status'}
         >
           {banner.text}
         </div>
@@ -517,7 +570,7 @@ export function TodayFeature({
         <button
           type="button"
           className="card today-stat today-stat-btn"
-          onClick={() => onNavigate('queue', { status: 'overdue' })}
+          onClick={() => onNavigate('queue', { status: 'attention' })}
         >
           <span className="today-stat-label">Quá hạn / Cần xem</span>
           <strong className="today-stat-value" style={{ color: counts.attention > 0 ? 'var(--danger)' : 'var(--text-muted)' }}>
@@ -595,7 +648,7 @@ export function TodayFeature({
           </div>
         </div>
         {lastUpload && (
-          <div className="today-upload-summary">
+          <div className="today-upload-summary" role="status" data-testid="today-upload-summary">
             Kết quả gần nhất: <strong>+{lastUpload.inserted}</strong> mới · <strong>{lastUpload.updated}</strong> cập nhật ·{' '}
             <strong>{lastUpload.skippedSent}</strong> bỏ qua (đã gửi) ·{' '}
             <strong style={{ color: lastUpload.errors.length > 0 ? 'var(--danger)' : 'inherit' }}>
@@ -623,6 +676,8 @@ export function TodayFeature({
           <div className="today-lesson-list">
             {actionItems.map((lesson) => {
               const busy = busyLessonId === lesson.id;
+              const isCustomMessage = Boolean(lesson.custom_message?.trim());
+              const displayMessage = lesson.custom_message?.trim() || lesson.rendered_message;
               return (
                 <article key={lesson.id} className="today-lesson-item">
                   <div className="today-lesson-top">
@@ -631,27 +686,37 @@ export function TodayFeature({
                       <span className="today-meta-text">→ {lesson.zalo_group_name}</span>
                       <span className="today-meta-text">• Hẹn gửi: {formatVnShort(lesson.scheduled_send_at)}</span>
                     </div>
-                    <span
-                      className={`badge ${
-                        lesson.status === 'pending_approval'
-                          ? 'badge-warning'
-                          : lesson.status === 'overdue' || lesson.status === 'failed'
-                            ? 'today-badge-danger'
-                            : 'badge-primary'
-                      }`}
-                    >
-                      {lesson.status === 'pending_approval'
-                        ? 'Chờ duyệt'
-                        : lesson.status === 'overdue'
-                          ? 'Quá hạn'
-                          : lesson.status === 'failed'
-                            ? 'Gửi lỗi'
-                            : lesson.status === 'sending'
-                              ? 'Đang gửi...'
-                              : 'Chờ gửi'}
-                    </span>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                      {isCustomMessage && (
+                        <span
+                          className="badge badge-primary"
+                          title="Tin nhắn đã được chỉnh sửa thủ công"
+                        >
+                          Đã sửa tay
+                        </span>
+                      )}
+                      <span
+                        className={`badge ${
+                          lesson.status === 'pending_approval'
+                            ? 'badge-warning'
+                            : lesson.status === 'overdue' || lesson.status === 'failed'
+                              ? 'today-badge-danger'
+                              : 'badge-primary'
+                        }`}
+                      >
+                        {lesson.status === 'pending_approval'
+                          ? 'Chờ duyệt'
+                          : lesson.status === 'overdue'
+                            ? 'Quá hạn'
+                            : lesson.status === 'failed'
+                              ? 'Gửi lỗi'
+                              : lesson.status === 'sending'
+                                ? 'Đang gửi...'
+                                : 'Chờ gửi'}
+                      </span>
+                    </div>
                   </div>
-                  <div className="today-lesson-preview">{lesson.rendered_message}</div>
+                  <div className="today-lesson-preview">{displayMessage}</div>
                   <div className="today-lesson-actions">
                     {lesson.status === 'pending_approval' && (
                       <button
@@ -704,6 +769,20 @@ export function TodayFeature({
                 </article>
               );
             })}
+          </div>
+        )}
+        {!loading && totalActionItems > 6 && (
+          <div className="today-more-hint" data-testid="today-more-actions-hint">
+            <span>
+              Hiển thị 6 / {totalActionItems} buổi cần xử lý.
+            </span>{' '}
+            <button
+              type="button"
+              className="today-link-btn"
+              onClick={() => onNavigate('queue')}
+            >
+              Xem tất cả trong Hàng đợi
+            </button>
           </div>
         )}
       </section>
@@ -759,7 +838,7 @@ export function TodayFeature({
           <button
             type="button"
             className="btn btn-secondary btn-sm"
-            onClick={() => void desktop.openDataFolder()}
+            onClick={() => void handleOpenDataFolder()}
           >
             Mở thư mục dữ liệu
           </button>

@@ -8,6 +8,7 @@ import type {
 } from '../../../../shared/src/contracts.js';
 import { ApiError, apiFetch, classesApi, notifyUnauthorized, systemApi } from '../../core/api.js';
 import { ConfirmModal } from '../../core/ConfirmModal.js';
+import { useModalFocus } from '../../core/useModalFocus.js';
 
 interface ExtendedZaloStatus extends ZaloSessionStatus {
   hasProfile?: boolean;
@@ -119,6 +120,12 @@ export function ZaloFeature({ onModeChange }: ZaloFeatureProps) {
 
   const mountedRef = useRef(true);
   const prevStateRef = useRef<ZaloConnectionState | null>(null);
+  const statusInFlightRef = useRef(false);
+  const logsReqIdRef = useRef(0);
+
+  const screenshotModalRef = useModalFocus<HTMLDivElement>(Boolean(modalImage), {
+    onEscape: () => setModalImage(null),
+  });
 
   useEffect(() => {
     mountedRef.current = true;
@@ -128,6 +135,8 @@ export function ZaloFeature({ onModeChange }: ZaloFeatureProps) {
   }, []);
 
   const loadStatus = useCallback(async (silent = false) => {
+    if (statusInFlightRef.current && silent) return;
+    statusInFlightRef.current = true;
     if (!silent) setStatusLoading(true);
     setStatusError(null);
     try {
@@ -145,6 +154,7 @@ export function ZaloFeature({ onModeChange }: ZaloFeatureProps) {
       if (!mountedRef.current) return;
       setStatusError(err instanceof Error ? err.message : 'Không thể kiểm tra trạng thái Zalo.');
     } finally {
+      statusInFlightRef.current = false;
       if (mountedRef.current && !silent) setStatusLoading(false);
     }
   }, []);
@@ -183,6 +193,7 @@ export function ZaloFeature({ onModeChange }: ZaloFeatureProps) {
 
   const loadLogs = useCallback(
     async (overrides?: { classId?: string; status?: string; type?: string; mode?: string }) => {
+      const reqId = ++logsReqIdRef.current;
       setLogsLoading(true);
       try {
         const params = new URLSearchParams();
@@ -199,16 +210,16 @@ export function ZaloFeature({ onModeChange }: ZaloFeatureProps) {
 
         const qs = params.toString();
         const data = await apiFetch<{ logs: SendLogItem[] }>(`/api/zalo/logs${qs ? `?${qs}` : ''}`);
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || reqId !== logsReqIdRef.current) return;
         setLogs(data.logs);
       } catch (err) {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || reqId !== logsReqIdRef.current) return;
         setBanner({
           type: 'error',
           text: err instanceof Error ? err.message : 'Không thể tải nhật ký gửi.',
         });
       } finally {
-        if (mountedRef.current) setLogsLoading(false);
+        if (mountedRef.current && reqId === logsReqIdRef.current) setLogsLoading(false);
       }
     },
     [filterClassId, filterStatus, filterType, filterMode],
@@ -233,14 +244,28 @@ export function ZaloFeature({ onModeChange }: ZaloFeatureProps) {
     })();
   }, [loadStatus, loadLogs]);
 
-  // Auto-poll status while waiting for QR scan
+  // Auto-poll status sequentially while waiting for QR scan
   useEffect(() => {
-    if (status?.state !== 'qr_required') return;
-    const timer = window.setInterval(() => {
-      void loadStatus(true);
-    }, 3000);
+    if (status?.state !== 'qr_required') return undefined;
+    let cancelled = false;
+    let timerId: number | null = null;
+
+    const scheduleNext = () => {
+      if (cancelled || !mountedRef.current) return;
+      timerId = window.setTimeout(async () => {
+        if (cancelled || !mountedRef.current) return;
+        await loadStatus(true);
+        scheduleNext();
+      }, 3000);
+    };
+
+    scheduleNext();
+
     return () => {
-      window.clearInterval(timer);
+      cancelled = true;
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+      }
     };
   }, [status?.state, loadStatus]);
 
@@ -309,12 +334,20 @@ export function ZaloFeature({ onModeChange }: ZaloFeatureProps) {
 
     setTestSending(true);
     setTestResult(null);
+    const controller = new AbortController();
+    let timedOut = false;
+    const timeoutMs = 45_000;
+    const timer = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
     try {
       const res = await fetch('/api/zalo/test-send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({ groupName: trimmedGroup, message: testMessage }),
+        signal: controller.signal,
       });
       const data = (await res.json().catch(() => ({}))) as TestSendResponse;
 
@@ -343,12 +376,21 @@ export function ZaloFeature({ onModeChange }: ZaloFeatureProps) {
       }
       await loadLogs();
     } catch (err) {
-      setTestResult({
-        ok: false,
-        message: err instanceof Error ? err.message : 'Gửi thử thất bại.',
-      });
+      if (timedOut) {
+        setTestResult({
+          ok: false,
+          message: 'Yêu cầu gửi thử quá thời gian chờ (45 giây). Vui lòng kiểm tra nhật ký và thử lại.',
+          errorCode: 'TIMEOUT',
+        });
+      } else {
+        setTestResult({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gửi thử thất bại.',
+        });
+      }
       await loadLogs();
     } finally {
+      window.clearTimeout(timer);
       setTestSending(false);
     }
   }
@@ -440,7 +482,7 @@ export function ZaloFeature({ onModeChange }: ZaloFeatureProps) {
         .zalo-qr-img { width: 220px; height: 220px; object-fit: contain; background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 8px; }
         .zalo-badge-danger { background: var(--danger-soft); color: var(--danger); }
         .zalo-filter-bar { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) auto; gap: 10px; align-items: end; margin-bottom: 16px; }
-        .zalo-msg-preview { max-width: 280px; white-space: pre-wrap; word-break: break-word; font-size: 0.84rem; color: var(--text); }
+        .zalo-msg-preview { max-width: 280px; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; font-size: 0.84rem; color: var(--text); }
         .zalo-badges-col { display: flex; flex-wrap: wrap; gap: 4px; }
         .zalo-input-group { display: flex; gap: 8px; }
         .zalo-input-group .input { flex: 1; min-width: 0; }
@@ -461,7 +503,7 @@ export function ZaloFeature({ onModeChange }: ZaloFeatureProps) {
 
       <div className="page-header">
         <div>
-          <h2 className="page-title">Kết nối Zalo &amp; Nhật ký gửi</h2>
+          <h1 className="page-title">Kết nối Zalo &amp; Nhật ký gửi</h1>
           <p className="page-desc">
             Quản lý phiên đăng nhập Zalo Web, quét mã QR từ xa, gửi thử nhóm Test và theo dõi toàn bộ nhật ký gửi.
           </p>
@@ -471,7 +513,7 @@ export function ZaloFeature({ onModeChange }: ZaloFeatureProps) {
       {banner && (
         <div
           className={`alert ${banner.type === 'success' ? 'alert-success' : banner.type === 'error' ? 'alert-error' : 'alert-info'}`}
-          role="status"
+          role={banner.type === 'error' ? 'alert' : 'status'}
           data-testid="zalo-banner"
         >
           {banner.text}
@@ -689,6 +731,7 @@ export function ZaloFeature({ onModeChange }: ZaloFeatureProps) {
           {testResult && (
             <div
               className={`alert ${testResult.ok ? 'alert-success' : 'alert-error'}`}
+              role={testResult.ok ? 'status' : 'alert'}
               style={{ marginTop: 14, marginBottom: 0 }}
               data-testid="zalo-test-send-result"
             >
@@ -933,12 +976,22 @@ export function ZaloFeature({ onModeChange }: ZaloFeatureProps) {
           role="dialog"
           aria-modal="true"
           aria-label={modalImage.title}
+          data-testid="zalo-screenshot-modal"
           onClick={() => setModalImage(null)}
         >
-          <div className="zalo-modal" onClick={(e) => e.stopPropagation()}>
+          <div
+            ref={screenshotModalRef}
+            className="zalo-modal"
+            tabIndex={-1}
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="zalo-modal-header">
               <strong>{modalImage.title}</strong>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setModalImage(null)}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setModalImage(null)}
+              >
                 Đóng
               </button>
             </div>

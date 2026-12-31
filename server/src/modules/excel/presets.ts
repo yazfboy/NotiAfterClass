@@ -5,6 +5,7 @@ import {
   type ExcelMappingPreset,
   type ExcelMode,
 } from '../../../../shared/src/contracts.js';
+import { runInTransaction } from '../../core/db.js';
 import { HttpError, isUniqueConstraintError } from '../../core/errors.js';
 
 interface PresetRow {
@@ -227,37 +228,36 @@ export function createPreset(db: DatabaseSync, body: unknown, nowIso: string): E
   const mapping = normalizeColumnMappingInput(rawMapping, { mode });
   const isDefault = input.is_default === true || input.isDefault === true;
 
-  const duplicate = db
-    .prepare('SELECT id FROM excel_presets WHERE LOWER(name) = LOWER(?)')
-    .get(name) as { id: number } | undefined;
-  if (duplicate) {
-    throw new HttpError(409, `Tên preset "${name}" đã tồn tại.`, 'PRESET_NAME_EXISTS');
-  }
-
-  db.exec('BEGIN IMMEDIATE');
   try {
-    if (isDefault) {
-      db.prepare('UPDATE excel_presets SET is_default = 0 WHERE is_default = 1').run();
-    }
-    const result = db
-      .prepare(
-        `INSERT INTO excel_presets (name, mode, sheet_name, header_row, column_mapping_json, is_default, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        name,
-        mode,
-        sheetName,
-        headerRow,
-        JSON.stringify(mapping),
-        isDefault ? 1 : 0,
-        nowIso,
-        nowIso,
-      );
-    db.exec('COMMIT');
-    return getPresetById(db, Number(result.lastInsertRowid))!;
+    return runInTransaction(db, () => {
+      const duplicate = db
+        .prepare('SELECT id FROM excel_presets WHERE LOWER(name) = LOWER(?)')
+        .get(name) as { id: number } | undefined;
+      if (duplicate) {
+        throw new HttpError(409, `Tên preset "${name}" đã tồn tại.`, 'PRESET_NAME_EXISTS');
+      }
+
+      if (isDefault) {
+        db.prepare('UPDATE excel_presets SET is_default = 0 WHERE is_default = 1').run();
+      }
+      const result = db
+        .prepare(
+          `INSERT INTO excel_presets (name, mode, sheet_name, header_row, column_mapping_json, is_default, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          name,
+          mode,
+          sheetName,
+          headerRow,
+          JSON.stringify(mapping),
+          isDefault ? 1 : 0,
+          nowIso,
+          nowIso,
+        );
+      return getPresetById(db, Number(result.lastInsertRowid))!;
+    });
   } catch (err) {
-    db.exec('ROLLBACK');
     if (isUniqueConstraintError(err)) {
       throw new HttpError(409, `Tên preset "${name}" đã tồn tại.`, 'PRESET_NAME_EXISTS');
     }
@@ -312,36 +312,35 @@ export function updatePreset(
     isDefault = val;
   }
 
-  const duplicate = db
-    .prepare('SELECT id FROM excel_presets WHERE LOWER(name) = LOWER(?) AND id != ?')
-    .get(name, id) as { id: number } | undefined;
-  if (duplicate) {
-    throw new HttpError(409, `Tên preset "${name}" đã tồn tại.`, 'PRESET_NAME_EXISTS');
-  }
-
-  db.exec('BEGIN IMMEDIATE');
   try {
-    if (isDefault) {
-      db.prepare('UPDATE excel_presets SET is_default = 0 WHERE is_default = 1 AND id != ?').run(id);
-    }
-    db.prepare(
-      `UPDATE excel_presets
-       SET name = ?, mode = ?, sheet_name = ?, header_row = ?, column_mapping_json = ?, is_default = ?, updated_at = ?
-       WHERE id = ?`,
-    ).run(
-      name,
-      mode,
-      sheetName,
-      headerRow,
-      JSON.stringify(mapping),
-      isDefault ? 1 : 0,
-      nowIso,
-      id,
-    );
-    db.exec('COMMIT');
-    return getPresetById(db, id)!;
+    return runInTransaction(db, () => {
+      const duplicate = db
+        .prepare('SELECT id FROM excel_presets WHERE LOWER(name) = LOWER(?) AND id != ?')
+        .get(name, id) as { id: number } | undefined;
+      if (duplicate) {
+        throw new HttpError(409, `Tên preset "${name}" đã tồn tại.`, 'PRESET_NAME_EXISTS');
+      }
+
+      if (isDefault) {
+        db.prepare('UPDATE excel_presets SET is_default = 0 WHERE is_default = 1 AND id != ?').run(id);
+      }
+      db.prepare(
+        `UPDATE excel_presets
+         SET name = ?, mode = ?, sheet_name = ?, header_row = ?, column_mapping_json = ?, is_default = ?, updated_at = ?
+         WHERE id = ?`,
+      ).run(
+        name,
+        mode,
+        sheetName,
+        headerRow,
+        JSON.stringify(mapping),
+        isDefault ? 1 : 0,
+        nowIso,
+        id,
+      );
+      return getPresetById(db, id)!;
+    });
   } catch (err) {
-    db.exec('ROLLBACK');
     if (isUniqueConstraintError(err)) {
       throw new HttpError(409, `Tên preset "${name}" đã tồn tại.`, 'PRESET_NAME_EXISTS');
     }

@@ -26,11 +26,18 @@ export interface RealZaloSenderOptions {
   logger: Logger;
   zaloUrl?: string;
   headless?: boolean;
+  userAgent?: string | null;
 }
 
 const DEFAULT_ZALO_REAL_URL = 'https://chat.zalo.me';
-const DEFAULT_USER_AGENT =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
+
+function getChromiumArgs(): string[] {
+  const args = ['--disable-dev-shm-usage'];
+  if (process.platform === 'linux' || process.env.ZALO_CHROMIUM_NO_SANDBOX === 'true') {
+    args.unshift('--no-sandbox');
+  }
+  return args;
+}
 
 const QR_SELECTORS = [
   '.qr-container svg',
@@ -88,7 +95,6 @@ const RESULT_ITEM_SELECTORS = [
   '.list-friend-convo .conv-item',
   '.conv-item',
   '[id^="group-item-"]',
-  '[id^="friend-item-"]',
 ];
 
 const RESULT_TITLE_SELECTORS = [
@@ -108,7 +114,14 @@ const MESSAGE_INPUT_SELECTORS = [
   '#richInput',
   'div[contenteditable="true"][id="richInput"]',
   '[data-id="txt_InputMsg"]',
-  'div[contenteditable="true"]',
+];
+
+const MESSAGE_BUBBLE_SELECTORS = [
+  '.chat-message',
+  '.card--text',
+  '.msg-item',
+  '[data-id^="div_LastReceivedMsg"]',
+  '[data-id^="div_SentMsg"]',
 ];
 
 const SEND_BUTTON_SELECTORS = [
@@ -269,9 +282,26 @@ async function insertMultilineText(
  * Real Zalo Web driver using Playwright persistent Chromium profile.
  * Never logs cookies, session data, or credentials.
  */
+async function countMessageBubbles(page: Page): Promise<number> {
+  let maxCount = 0;
+  for (const selector of MESSAGE_BUBBLE_SELECTORS) {
+    try {
+      const count = await page.locator(selector).count();
+      if (count > maxCount) maxCount = count;
+    } catch {
+      // ignore selector error
+    }
+  }
+  return maxCount;
+}
+
 export function createRealZaloSender(options: RealZaloSenderOptions): ZaloSender {
   const zaloUrl = options.zaloUrl?.trim() || process.env.ZALO_REAL_URL?.trim() || DEFAULT_ZALO_REAL_URL;
   const headless = options.headless ?? process.env.ZALO_HEADLESS !== 'false';
+  const userAgent =
+    options.userAgent !== undefined
+      ? options.userAgent?.trim() || null
+      : process.env.ZALO_USER_AGENT?.trim() || null;
   const mutex = createAsyncMutex();
 
   let persistentContext: BrowserContext | null = null;
@@ -286,10 +316,7 @@ export function createRealZaloSender(options: RealZaloSenderOptions): ZaloSender
     }
   }
 
-  async function ensurePersistentContext(): Promise<BrowserContext> {
-    if (interactiveContext) {
-      return interactiveContext;
-    }
+  async function ensureHeadlessContext(): Promise<BrowserContext> {
     if (persistentContext) {
       return persistentContext;
     }
@@ -298,8 +325,8 @@ export function createRealZaloSender(options: RealZaloSenderOptions): ZaloSender
     const ctx = await chromium.launchPersistentContext(options.profileDir, {
       headless,
       viewport: { width: 1280, height: 800 },
-      userAgent: DEFAULT_USER_AGENT,
-      args: ['--no-sandbox', '--disable-dev-shm-usage'],
+      ...(userAgent ? { userAgent } : {}),
+      args: getChromiumArgs(),
       ...(resolved.executablePath ? { executablePath: resolved.executablePath } : {}),
     });
     ctx.on('close', () => {
@@ -318,12 +345,12 @@ export function createRealZaloSender(options: RealZaloSenderOptions): ZaloSender
     return ctx;
   }
 
-  async function withPage<T>(fn: (page: Page) => Promise<T>): Promise<T> {
+  async function withBackgroundPage<T>(fn: (page: Page) => Promise<T>): Promise<T> {
     return mutex.runExclusive(async () => {
       if (closed) {
         throw new Error('RealZaloSender đã đóng.');
       }
-      const context = await ensurePersistentContext();
+      const context = await ensureHeadlessContext();
       const existingPages = context.pages();
       const page = existingPages[0] ?? (await context.newPage());
       if (!isOnZaloOrigin(page.url(), zaloUrl)) {
@@ -356,9 +383,31 @@ export function createRealZaloSender(options: RealZaloSenderOptions): ZaloSender
       };
     }
 
+    if (interactiveContext) {
+      return {
+        ok: false,
+        mode: 'real',
+        dry_run: false,
+        error_code: 'NOT_LOGGED_IN',
+        error_message:
+          'Cửa sổ đăng nhập Zalo Web đang mở. Vui lòng hoàn tất đăng nhập và đóng cửa sổ trước khi gửi tự động.',
+      };
+    }
+
     try {
-      return await withPage(async (page) => {
+      return await withBackgroundPage(async (page) => {
         try {
+          if (interactiveContext) {
+            return {
+              ok: false,
+              mode: 'real',
+              dry_run: false,
+              error_code: 'NOT_LOGGED_IN',
+              error_message:
+                'Cửa sổ đăng nhập Zalo Web đang mở. Vui lòng hoàn tất đăng nhập và đóng cửa sổ trước khi gửi tự động.',
+            };
+          }
+
           const { state } = await waitForConnectionState(page, 15_000);
           if (state !== 'connected') {
             const screenshotPath = await saveErrorScreenshot(page, options.screenshotsDir, 'real-not-logged-in');
@@ -391,37 +440,45 @@ export function createRealZaloSender(options: RealZaloSenderOptions): ZaloSender
           await searchInput.click();
           await searchInput.fill('');
           await searchInput.fill(targetGroup);
-          await page.waitForTimeout(1_000);
 
+          // Poll for search results up to 5s instead of fixed 1s sleep.
           let matchedLocator: Locator | null = null;
           let exactCount = 0;
+          const searchDeadline = Date.now() + 5_000;
 
-          for (const itemSelector of RESULT_ITEM_SELECTORS) {
-            const items = page.locator(itemSelector);
-            const count = await items.count();
-            if (count === 0) continue;
+          while (Date.now() < searchDeadline) {
+            for (const itemSelector of RESULT_ITEM_SELECTORS) {
+              const items = page.locator(itemSelector);
+              const count = await items.count();
+              if (count === 0) continue;
 
-            const exactMatches: Locator[] = [];
-            const seenTitles = new Set<string>();
-            for (let i = 0; i < count; i++) {
-              const item = items.nth(i);
-              if (!(await item.isVisible().catch(() => false))) continue;
-              const title = normalizeGroupName(await extractItemTitle(item));
-              if (title === targetGroup) {
-                exactMatches.push(item);
-              } else if (title) {
-                seenTitles.add(title);
+              const exactMatches: Locator[] = [];
+              const seenTitles = new Set<string>();
+              for (let i = 0; i < count; i++) {
+                const item = items.nth(i);
+                if (!(await item.isVisible().catch(() => false))) continue;
+                const title = normalizeGroupName(await extractItemTitle(item));
+                if (title === targetGroup) {
+                  exactMatches.push(item);
+                } else if (title) {
+                  seenTitles.add(title);
+                }
+              }
+
+              if (exactMatches.length > 0) {
+                exactCount = exactMatches.length;
+                matchedLocator = exactMatches[0];
+                break;
+              }
+              if (seenTitles.size > 0) {
+                break;
               }
             }
 
-            if (exactMatches.length > 0) {
-              exactCount = exactMatches.length;
-              matchedLocator = exactMatches[0];
+            if (exactCount > 0) {
               break;
             }
-            if (seenTitles.size > 0) {
-              break;
-            }
+            await page.waitForTimeout(250);
           }
 
           if (exactCount === 0 || !matchedLocator) {
@@ -449,24 +506,39 @@ export function createRealZaloSender(options: RealZaloSenderOptions): ZaloSender
           }
 
           await matchedLocator.click();
-          await page.waitForTimeout(500);
+          await page.waitForTimeout(400);
 
-          // Safety check: confirm active chat header strictly matches targetGroup if visible
-          const headerEl = await findFirstVisible(page, HEADER_TITLE_SELECTORS);
-          if (headerEl) {
-            const rawHeaderText = (await headerEl.innerText({ timeout: 2_000 })).split('\n')[0] ?? '';
-            const headerText = normalizeGroupName(rawHeaderText);
-            if (headerText && headerText !== targetGroup) {
-              const screenshotPath = await saveErrorScreenshot(page, options.screenshotsDir, 'real-header-mismatch');
-              return {
-                ok: false,
-                mode: 'real',
-                dry_run: false,
-                error_code: 'GROUP_NOT_FOUND',
-                error_message: `Tiêu đề hội thoại "${headerText}" không khớp chính xác "${targetGroup}". Đã chặn gửi.`,
-                screenshot_path: screenshotPath,
-              };
+          // FIX-04: Fail-closed active chat header verification.
+          // Missing, empty, or mismatched header MUST abort before typing/sending.
+          let verifiedHeaderText = '';
+          const headerDeadline = Date.now() + 2_500;
+          while (Date.now() < headerDeadline) {
+            const headerEl = await findFirstVisible(page, HEADER_TITLE_SELECTORS);
+            if (headerEl) {
+              const rawHeaderText = (await headerEl.innerText({ timeout: 1_500 }).catch(() => '')).split('\n')[0] ?? '';
+              const normalizedHeader = normalizeGroupName(rawHeaderText);
+              if (normalizedHeader) {
+                verifiedHeaderText = normalizedHeader;
+                if (normalizedHeader === targetGroup) {
+                  break;
+                }
+              }
             }
+            await page.waitForTimeout(200);
+          }
+
+          if (!verifiedHeaderText || verifiedHeaderText !== targetGroup) {
+            const screenshotPath = await saveErrorScreenshot(page, options.screenshotsDir, 'real-header-mismatch');
+            return {
+              ok: false,
+              mode: 'real',
+              dry_run: false,
+              error_code: 'GROUP_NOT_FOUND',
+              error_message: verifiedHeaderText
+                ? `Tiêu đề hội thoại "${verifiedHeaderText}" không khớp chính xác "${targetGroup}". Đã chặn gửi.`
+                : `Không thể xác minh tiêu đề hội thoại đang mở cho nhóm "${targetGroup}". Đã chặn gửi để đảm bảo an toàn.`,
+              screenshot_path: screenshotPath,
+            };
           }
 
           const composer = await findFirstVisible(page, MESSAGE_INPUT_SELECTORS);
@@ -503,6 +575,7 @@ export function createRealZaloSender(options: RealZaloSenderOptions): ZaloSender
             };
           }
 
+          const beforeBubbleCount = await countMessageBubbles(page);
           await page.waitForTimeout(250);
 
           const sendBtn = await findFirstVisible(page, SEND_BUTTON_SELECTORS);
@@ -512,7 +585,42 @@ export function createRealZaloSender(options: RealZaloSenderOptions): ZaloSender
             await page.keyboard.press('Enter');
           }
 
-          await page.waitForTimeout(1_000);
+          // FIX-04: Verify post-send delivery (composer cleared OR new message bubble appeared).
+          let deliveryConfirmed = false;
+          let stillMatchesComposer = true;
+          const sendDeadline = Date.now() + 5_000;
+          while (Date.now() < sendDeadline) {
+            await page.waitForTimeout(250);
+            const currentComposerText = await readComposerText(composer);
+            stillMatchesComposer = composerMatchesMessage(currentComposerText, messageText);
+            if (!currentComposerText.trim() || !stillMatchesComposer) {
+              deliveryConfirmed = true;
+              break;
+            }
+            const currentBubbleCount = await countMessageBubbles(page);
+            if (currentBubbleCount > beforeBubbleCount) {
+              deliveryConfirmed = true;
+              break;
+            }
+          }
+
+          if (!deliveryConfirmed || stillMatchesComposer) {
+            const screenshotPath = await saveErrorScreenshot(page, options.screenshotsDir, 'real-send-unconfirmed');
+            options.logger.error('RealZaloSender post-send verification failed', {
+              mode: 'real',
+              group: targetGroup,
+              lessonId: input.lessonId ?? null,
+            });
+            return {
+              ok: false,
+              mode: 'real',
+              dry_run: false,
+              error_code: 'SEND_FAILED',
+              error_message:
+                'Đã bấm gửi nhưng không xác nhận được tin nhắn đã rời ô nhập sau 5 giây. Vui lòng kiểm tra nhóm Zalo trước khi gửi lại.',
+              screenshot_path: screenshotPath,
+            };
+          }
 
           const sentAt = options.now().toISOString();
           options.logger.info('RealZaloSender dispatched message', {
@@ -564,8 +672,51 @@ export function createRealZaloSender(options: RealZaloSenderOptions): ZaloSender
     testSend: (input: ZaloTestSendInput) => sendViaRealZalo(input),
 
     async getSessionStatus(): Promise<ZaloSessionStatus> {
+      // Never hijack or navigate interactiveContext.pages()[0] during background status checks.
+      if (interactiveContext) {
+        try {
+          const existingZaloPage = interactiveContext
+            .pages()
+            .find((p) => isOnZaloOrigin(p.url(), zaloUrl));
+          if (!existingZaloPage) {
+            return {
+              mode: 'real',
+              state: 'qr_required',
+              message: 'Cửa sổ đăng nhập Zalo Web đang mở. Vui lòng hoàn tất quét mã QR.',
+              account_name: null,
+              updated_at: options.now().toISOString(),
+            };
+          }
+          const connected = await findFirstVisible(existingZaloPage, CONNECTED_SELECTORS);
+          if (connected) {
+            return {
+              mode: 'real',
+              state: 'connected',
+              message: 'Đã kết nối Zalo Web trên cửa sổ đăng nhập.',
+              account_name: null,
+              updated_at: options.now().toISOString(),
+            };
+          }
+          return {
+            mode: 'real',
+            state: 'qr_required',
+            message: 'Cửa sổ đăng nhập Zalo Web đang mở. Vui lòng quét mã QR trên cửa sổ đó.',
+            account_name: null,
+            updated_at: options.now().toISOString(),
+          };
+        } catch {
+          return {
+            mode: 'real',
+            state: 'qr_required',
+            message: 'Cửa sổ đăng nhập Zalo Web đang bận. Vui lòng hoàn tất đăng nhập rồi làm mới.',
+            account_name: null,
+            updated_at: options.now().toISOString(),
+          };
+        }
+      }
+
       try {
-        return await withPage(async (page) => {
+        return await withBackgroundPage(async (page) => {
           const { state } = await waitForConnectionState(page, 12_000);
           const message =
             state === 'connected'
@@ -594,8 +745,18 @@ export function createRealZaloSender(options: RealZaloSenderOptions): ZaloSender
     },
 
     async getQrCode(): Promise<ZaloQrResult> {
+      // Never hijack interactiveContext.pages()[0] to capture QR.
+      if (interactiveContext) {
+        return {
+          state: 'qr_required',
+          qr_data_url: null,
+          message: 'Cửa sổ Zalo Web đang mở. Vui lòng quét mã QR trực tiếp trên cửa sổ đó.',
+          updated_at: options.now().toISOString(),
+        };
+      }
+
       try {
-        return await withPage(async (page) => {
+        return await withBackgroundPage(async (page) => {
           // Auto-refresh expired QR code if present
           const expiredBtn = await findFirstVisible(page, QR_EXPIRED_SELECTORS);
           if (expiredBtn) {
@@ -667,8 +828,8 @@ export function createRealZaloSender(options: RealZaloSenderOptions): ZaloSender
         const ctx = await chromium.launchPersistentContext(options.profileDir, {
           headless: false,
           viewport: { width: 1200, height: 800 },
-          userAgent: DEFAULT_USER_AGENT,
-          args: ['--no-sandbox', '--disable-dev-shm-usage'],
+          ...(userAgent ? { userAgent } : {}),
+          args: getChromiumArgs(),
           ...(resolved.executablePath ? { executablePath: resolved.executablePath } : {}),
         });
         ctx.on('close', () => {

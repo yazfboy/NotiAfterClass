@@ -13,7 +13,6 @@ COPY tsconfig.json tsconfig.server.json tsconfig.web.json ./
 COPY shared ./shared
 COPY server ./server
 COPY web ./web
-COPY fixtures ./fixtures
 
 RUN npm run build
 
@@ -32,6 +31,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends tzdata ca-certificates \
     && ln -snf /usr/share/zoneinfo/${TZ} /etc/localtime \
     && echo "${TZ}" > /etc/timezone \
+    && groupadd --gid 1001 app \
+    && useradd --uid 1001 --gid app --create-home --shell /usr/sbin/nologin app \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -39,18 +40,21 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev \
     && npx playwright install --with-deps chromium \
+    && (if [ -d /ms-playwright ]; then chmod -R a+rX /ms-playwright; fi) \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /app/dist ./dist
-COPY --from=builder /app/fixtures ./fixtures
 
-RUN mkdir -p /data/screenshots /data/zalo-profile
+RUN mkdir -p /data/screenshots /data/zalo-profile \
+    && chown -R app:app /app /data
 
-VOLUME ["/data", "/data/zalo-profile"]
+USER app
+
+VOLUME ["/data"]
 
 EXPOSE 3000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 3000) + '/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
 
-CMD ["npm", "start"]
+CMD ["node", "dist/server/src/index.js"]

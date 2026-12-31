@@ -39,11 +39,33 @@ export function getLocalDateTimeParts(date: Date): LocalDateTimeParts {
   return { year, month, day, hour, minute, second, dateStr, timeStr };
 }
 
+const ISO_DATE_ONLY_REGEX = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+export function isValidCalendarYmd(year: number, month: number, day: number): boolean {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false;
+  if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const check = new Date(Date.UTC(year, month - 1, day));
+  return (
+    check.getUTCFullYear() === year &&
+    check.getUTCMonth() === month - 1 &&
+    check.getUTCDate() === day
+  );
+}
+
+export function isValidIsoDate(dateStr: string): boolean {
+  const match = ISO_DATE_ONLY_REGEX.exec(dateStr);
+  if (!match) return false;
+  return isValidCalendarYmd(Number(match[1]), Number(match[2]), Number(match[3]));
+}
+
 /**
  * Convert a local Asia/Ho_Chi_Minh (UTC+07:00) date (YYYY-MM-DD) and time (HH:mm)
  * into a UTC Date instance.
  */
 export function vietnamLocalToDate(lessonDate: string, timeHHmm: string): Date {
+  if (!isValidIsoDate(lessonDate)) {
+    return new Date(Number.NaN);
+  }
   return new Date(`${lessonDate}T${timeHHmm}:00+07:00`);
 }
 

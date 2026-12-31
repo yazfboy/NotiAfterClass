@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ClassConfig, MessageTemplate } from '../../../../shared/src/contracts.js';
+import {
+  DEFAULT_TEMPLATE_BODY,
+  TEMPLATE_VARIABLES,
+  renderLessonMessage,
+} from '../../../../shared/src/templateRenderer.js';
 import { ApiError, apiFetch, classesApi } from '../../core/api.js';
 
 interface TemplateItem extends MessageTemplate {
@@ -16,27 +21,6 @@ interface SaveTemplateResponse {
   rerendered_count: number;
 }
 
-const DEFAULT_BODY_HINT = [
-  'Lớp {{class_name}} – Nội dung buổi học ngày {{lesson_date}}',
-  '',
-  'Hôm nay lớp mình đã học: {{topic}}.',
-  '{{#if homework}}',
-  'Bài tập về nhà: {{homework}}',
-  '{{/if}}',
-  '{{#if notes}}',
-  'Lời dặn: {{notes}}',
-  '{{/if}}',
-].join('\n');
-
-const VARIABLE_CHIPS = [
-  { label: 'Tên lớp', token: '{{class_name}}' },
-  { label: 'Ngày học', token: '{{lesson_date}}' },
-  { label: 'Giờ KT', token: '{{end_time}}' },
-  { label: 'Nội dung', token: '{{topic}}' },
-  { label: 'Bài tập', token: '{{homework}}' },
-  { label: 'Lời dặn', token: '{{notes}}' },
-] as const;
-
 const CONDITIONAL_CHIPS = [
   {
     label: '+ Khối Bài tập (ẩn nếu trống)',
@@ -47,56 +31,6 @@ const CONDITIONAL_CHIPS = [
     snippet: '{{#if notes}}\nLời dặn: {{notes}}\n{{/if}}',
   },
 ] as const;
-
-function renderLocalPreview(
-  body: string,
-  sample: {
-    class_name: string;
-    lesson_date: string;
-    end_time: string;
-    topic: string;
-    homework: string;
-    notes: string;
-  },
-): string {
-  const vars: Record<string, string> = {
-    class_name: sample.class_name.trim(),
-    lesson_date: sample.lesson_date.trim(),
-    end_time: sample.end_time.trim(),
-    topic: sample.topic.trim(),
-    homework: sample.homework.trim(),
-    notes: sample.notes.trim(),
-  };
-
-  let out = body;
-  const condRegex = /\{\{#if\s+([a-z_]+)\s*\}\}\r?\n?([\s\S]*?)\{\{\/if\}\}\r?\n?/gi;
-  let prev = '';
-  let guard = 0;
-  while (out !== prev && guard < 10) {
-    prev = out;
-    guard += 1;
-    out = out.replace(condRegex, (_m, k: string, content: string) => {
-      return (vars[k.toLowerCase()] ?? '').length > 0 ? content : '';
-    });
-  }
-
-  out = out.replace(/\{\{\s*([a-z_]+)\s*\}\}/gi, (_m, k: string) => {
-    const key = k.toLowerCase();
-    return Object.prototype.hasOwnProperty.call(vars, key) ? vars[key] : '';
-  });
-  out = out.replace(/\{\s*([a-z_]+)\s*\}/gi, (_m, k: string) => {
-    const key = k.toLowerCase();
-    return Object.prototype.hasOwnProperty.call(vars, key) ? vars[key] : '';
-  });
-
-  return out
-    .replace(/\r\n/g, '\n')
-    .split('\n')
-    .map((line) => line.trimEnd())
-    .join('\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-}
 
 export function TemplatesFeature() {
   const [templates, setTemplates] = useState<TemplateItem[]>([]);
@@ -111,7 +45,7 @@ export function TemplatesFeature() {
   const [editingId, setEditingId] = useState<number | null>(null);
   const [scope, setScope] = useState<string>('global');
   const [name, setName] = useState('');
-  const [body, setBody] = useState(DEFAULT_BODY_HINT);
+  const [body, setBody] = useState(DEFAULT_TEMPLATE_BODY);
   const [isActive, setIsActive] = useState(true);
   const bodyRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -166,7 +100,19 @@ export function TemplatesFeature() {
       notes: includeNotes ? sampleNotes : '',
     };
 
-    setPreviewText(renderLocalPreview(body, sample));
+    setPreviewText(
+      renderLessonMessage(
+        {
+          className: sample.class_name,
+          lessonDate: sample.lesson_date,
+          endTime: sample.end_time,
+          topic: sample.topic,
+          homework: sample.homework,
+          notes: sample.notes,
+        },
+        body,
+      ),
+    );
 
     let cancelled = false;
     const timer = window.setTimeout(() => {
@@ -209,7 +155,7 @@ export function TemplatesFeature() {
     setEditingId(null);
     setScope('global');
     setName('');
-    setBody(DEFAULT_BODY_HINT);
+    setBody(DEFAULT_TEMPLATE_BODY);
     setIsActive(true);
   }
 
@@ -319,7 +265,7 @@ export function TemplatesFeature() {
     <section>
       <div className="page-header">
         <div>
-          <h2 className="page-title">Mẫu tin nhắn (Template)</h2>
+          <h1 className="page-title">Mẫu tin nhắn (Template)</h1>
           <p className="page-desc">
             Quản lý mẫu chung cho toàn bộ lớp và mẫu riêng từng lớp. Các khối điều kiện tự động ẩn bài tập / lời dặn khi ô trống.
           </p>
@@ -388,7 +334,7 @@ export function TemplatesFeature() {
           <div className="form-field mb-16">
             <label htmlFor="tpl-body">Nội dung mẫu</label>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
-              {VARIABLE_CHIPS.map((v) => (
+              {TEMPLATE_VARIABLES.map((v) => (
                 <button
                   key={v.token}
                   type="button"
@@ -470,6 +416,7 @@ export function TemplatesFeature() {
           </div>
 
           <div
+            className="template-preview-box"
             data-testid="template-live-preview"
             style={{
               whiteSpace: 'pre-wrap',
@@ -661,6 +608,7 @@ export function TemplatesFeature() {
                 </div>
 
                 <pre
+                  className="template-body-pre"
                   style={{
                     margin: 0,
                     whiteSpace: 'pre-wrap',

@@ -6,6 +6,7 @@ import {
   type ClassInput,
   type ClassUpdateInput,
 } from '../../../shared/src/contracts.js';
+import { runInTransaction } from './db.js';
 import {
   HttpError,
   isForeignKeyConstraintError,
@@ -245,29 +246,32 @@ export function createClassesRouter(db: DatabaseSync, now: () => Date): Router {
   router.put('/:id', handleUpdate);
   router.patch('/:id', handleUpdate);
 
-  router.delete('/', (_req: Request, res: Response) => {
-    const sendingRow = db
-      .prepare("SELECT COUNT(*) AS cnt FROM lessons WHERE status = 'sending'")
-      .get() as { cnt: number };
-    if (sendingRow.cnt > 0) {
+  router.delete('/', (req: Request, res: Response) => {
+    const confirmed = String(req.query.confirm ?? '').toLowerCase() === 'true';
+    if (!confirmed) {
       throw new HttpError(
-        409,
-        'Đang có buổi học trong quá trình gửi. Vui lòng đợi gửi xong rồi thử lại.',
-        'SEND_IN_PROGRESS',
+        400,
+        'Cần truyền ?confirm=true để xác nhận xóa toàn bộ lớp học và buổi học.',
+        'CONFIRMATION_REQUIRED',
       );
     }
 
-    let deletedLessons = 0;
-    let deletedClasses = 0;
-    db.exec('BEGIN');
-    try {
-      deletedLessons = Number(db.prepare('DELETE FROM lessons').run().changes);
-      deletedClasses = Number(db.prepare('DELETE FROM classes').run().changes);
-      db.exec('COMMIT');
-    } catch (err) {
-      db.exec('ROLLBACK');
-      throw err;
-    }
+    const { deletedClasses, deletedLessons } = runInTransaction(db, () => {
+      const sendingRow = db
+        .prepare("SELECT COUNT(*) AS cnt FROM lessons WHERE status = 'sending'")
+        .get() as { cnt: number };
+      if (sendingRow.cnt > 0) {
+        throw new HttpError(
+          409,
+          'Đang có buổi học trong quá trình gửi. Vui lòng đợi gửi xong rồi thử lại.',
+          'SEND_IN_PROGRESS',
+        );
+      }
+
+      const lessonsRemoved = Number(db.prepare('DELETE FROM lessons').run().changes);
+      const classesRemoved = Number(db.prepare('DELETE FROM classes').run().changes);
+      return { deletedClasses: classesRemoved, deletedLessons: lessonsRemoved };
+    });
 
     res.status(200).json({ ok: true, deletedClasses, deletedLessons });
   });
@@ -281,27 +285,22 @@ export function createClassesRouter(db: DatabaseSync, now: () => Date): Router {
     const force = String(req.query.force ?? '').toLowerCase() === 'true';
 
     if (force) {
-      const sendingRow = db
-        .prepare("SELECT COUNT(*) AS cnt FROM lessons WHERE class_id = ? AND status = 'sending'")
-        .get(id) as { cnt: number };
-      if (sendingRow.cnt > 0) {
-        throw new HttpError(
-          409,
-          'Lớp này đang có buổi học trong quá trình gửi. Vui lòng đợi gửi xong.',
-          'SEND_IN_PROGRESS',
-        );
-      }
+      const deletedLessons = runInTransaction(db, () => {
+        const sendingRow = db
+          .prepare("SELECT COUNT(*) AS cnt FROM lessons WHERE class_id = ? AND status = 'sending'")
+          .get(id) as { cnt: number };
+        if (sendingRow.cnt > 0) {
+          throw new HttpError(
+            409,
+            'Lớp này đang có buổi học trong quá trình gửi. Vui lòng đợi gửi xong.',
+            'SEND_IN_PROGRESS',
+          );
+        }
 
-      let deletedLessons = 0;
-      db.exec('BEGIN');
-      try {
-        deletedLessons = Number(db.prepare('DELETE FROM lessons WHERE class_id = ?').run(id).changes);
+        const count = Number(db.prepare('DELETE FROM lessons WHERE class_id = ?').run(id).changes);
         db.prepare('DELETE FROM classes WHERE id = ?').run(id);
-        db.exec('COMMIT');
-      } catch (err) {
-        db.exec('ROLLBACK');
-        throw err;
-      }
+        return count;
+      });
 
       res.status(200).json({ ok: true, id, deletedLessons });
       return;

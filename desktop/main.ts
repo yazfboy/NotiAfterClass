@@ -21,7 +21,65 @@ let tray: Tray | null = null;
 let backend: AppInstance | null = null;
 let serverUrl = '';
 let isQuitting = false;
+let closingBackend = false;
 let shownTrayHint = false;
+
+const MAX_EXCEL_BYTES = 10 * 1024 * 1024; // 10 MB
+
+function getTrustedOrigin(): string | null {
+  if (!serverUrl) return null;
+  try {
+    return new URL(serverUrl).origin;
+  } catch {
+    return null;
+  }
+}
+
+function assertTrustedIpcSender(event: Electron.IpcMainInvokeEvent): void {
+  const trustedOrigin = getTrustedOrigin();
+  const senderUrl = event.senderFrame?.url;
+  if (!trustedOrigin || !senderUrl) {
+    throw new Error('Untrusted IPC sender');
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(senderUrl);
+  } catch {
+    throw new Error('Untrusted IPC sender');
+  }
+  if (parsed.origin !== trustedOrigin) {
+    throw new Error('Untrusted IPC sender');
+  }
+}
+
+function toAllowlistKey(filePath: string): string {
+  const resolved = path.resolve(filePath);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function getAllowlistFilePath(dataDir: string): string {
+  return path.join(dataDir, 'allowed-excel.json');
+}
+
+function loadAllowedExcelPaths(allowlistFile: string): Set<string> {
+  try {
+    const raw = fs.readFileSync(allowlistFile, 'utf8');
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(
+      parsed
+        .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+        .map((item) => toAllowlistKey(item)),
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+async function saveAllowedExcelPaths(allowlistFile: string, allowlist: Set<string>): Promise<void> {
+  await fs.promises.mkdir(path.dirname(allowlistFile), { recursive: true });
+  await fs.promises.writeFile(allowlistFile, JSON.stringify(Array.from(allowlist), null, 2), 'utf8');
+}
 
 function getAppRoot(): string {
   // dist/desktop/main.js -> app root is two levels up
@@ -46,13 +104,22 @@ function getAutoStartEnabled(): boolean {
   }
 }
 
+function refreshTrayMenu(): void {
+  if (tray && !tray.isDestroyed()) {
+    tray.setContextMenu(buildTrayMenu());
+  }
+}
+
 function setAutoStartEnabled(enabled: boolean): boolean {
   try {
     app.setLoginItemSettings({
       openAtLogin: enabled,
     });
-    return app.getLoginItemSettings().openAtLogin;
+    const actual = app.getLoginItemSettings().openAtLogin;
+    refreshTrayMenu();
+    return actual;
   } catch {
+    refreshTrayMenu();
     return false;
   }
 }
@@ -93,15 +160,56 @@ function createWindow(): void {
   mainWindow.setMenuBarVisibility(false);
 
   const consoleErrors: string[] = [];
-  mainWindow.webContents.on('console-message', (_event, level, message) => {
-    if (level >= 3) {
-      consoleErrors.push(message);
+  mainWindow.webContents.on('console-message', (event, legacyLevel, legacyMessage) => {
+    const maybeDetails = event as { level?: unknown; message?: unknown };
+    if (typeof maybeDetails?.level === 'string') {
+      if (maybeDetails.level === 'error' && typeof maybeDetails.message === 'string') {
+        consoleErrors.push(maybeDetails.message);
+      }
+      return;
+    }
+    const maybeSecondDetails = legacyLevel as unknown as { level?: unknown; message?: unknown };
+    if (
+      typeof maybeSecondDetails === 'object' &&
+      maybeSecondDetails !== null &&
+      typeof maybeSecondDetails.level === 'string'
+    ) {
+      if (maybeSecondDetails.level === 'error' && typeof maybeSecondDetails.message === 'string') {
+        consoleErrors.push(maybeSecondDetails.message);
+      }
+      return;
+    }
+    if (typeof legacyLevel === 'number' && legacyLevel >= 3 && typeof legacyMessage === 'string') {
+      consoleErrors.push(legacyMessage);
     }
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    void shell.openExternal(url);
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        void shell.openExternal(parsed.toString());
+      }
+    } catch {
+      // ignore invalid URLs
+    }
     return { action: 'deny' };
+  });
+
+  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
+    const trustedOrigin = getTrustedOrigin();
+    if (!trustedOrigin) {
+      event.preventDefault();
+      return;
+    }
+    try {
+      const parsed = new URL(targetUrl);
+      if (parsed.origin !== trustedOrigin) {
+        event.preventDefault();
+      }
+    } catch {
+      event.preventDefault();
+    }
   });
 
   mainWindow.once('ready-to-show', () => {
@@ -165,7 +273,11 @@ function createWindow(): void {
         );
 
         isQuitting = true;
-        if (backend) await backend.close();
+        if (backend) {
+          const instance = backend;
+          backend = null;
+          await instance.close();
+        }
         app.exit(ok ? 0 : 1);
       } catch (err) {
         writeSmoke(
@@ -175,7 +287,11 @@ function createWindow(): void {
           }),
         );
         isQuitting = true;
-        if (backend) await backend.close().catch(() => {});
+        if (backend) {
+          const instance = backend;
+          backend = null;
+          await instance.close().catch(() => {});
+        }
         app.exit(1);
       }
     });
@@ -194,6 +310,24 @@ function buildTrayMenu(): Menu {
         if (!serverUrl) return;
         try {
           const res = await fetch(`${serverUrl}/api/scheduler/tick`, { method: 'POST' });
+          if (!res.ok) {
+            let detail = `Mã lỗi HTTP ${res.status}`;
+            try {
+              const errBody = (await res.json()) as { error?: string; message?: string };
+              if (errBody?.error || errBody?.message) {
+                detail = String(errBody.error || errBody.message);
+              }
+            } catch {
+              // ignore non-JSON error body
+            }
+            if (tray && process.platform === 'win32') {
+              tray.displayBalloon({
+                title: 'Không thể kiểm tra lịch gửi',
+                content: detail,
+              });
+            }
+            return;
+          }
           const data = (await res.json()) as { sent?: number; pending_approval?: number; overdue?: number; failed?: number };
           if (tray && process.platform === 'win32') {
             tray.displayBalloon({
@@ -201,8 +335,13 @@ function buildTrayMenu(): Menu {
               content: `Đã gửi: ${data.sent ?? 0} | Chờ duyệt: ${data.pending_approval ?? 0} | Quá hạn: ${data.overdue ?? 0} | Lỗi: ${data.failed ?? 0}`,
             });
           }
-        } catch {
-          // ignore
+        } catch (err) {
+          if (tray && process.platform === 'win32') {
+            tray.displayBalloon({
+              title: 'Không thể kiểm tra lịch gửi',
+              content: err instanceof Error ? err.message : 'Lỗi kết nối tới dịch vụ nền.',
+            });
+          }
         }
       },
     },
@@ -244,9 +383,16 @@ function createTray(): void {
 }
 
 function registerIpc(dataDir: string): void {
-  ipcMain.handle('desktop:get-version', () => app.getVersion());
+  const allowlistFile = getAllowlistFilePath(dataDir);
+  const allowedExcelPaths = loadAllowedExcelPaths(allowlistFile);
 
-  ipcMain.handle('desktop:pick-excel', async () => {
+  ipcMain.handle('desktop:get-version', (event) => {
+    assertTrustedIpcSender(event);
+    return app.getVersion();
+  });
+
+  ipcMain.handle('desktop:pick-excel', async (event) => {
+    assertTrustedIpcSender(event);
     const win = mainWindow ?? BrowserWindow.getFocusedWindow() ?? undefined;
     const opts: Electron.OpenDialogOptions = {
       title: 'Chọn file Excel buổi học (.xlsx)',
@@ -257,16 +403,40 @@ function registerIpc(dataDir: string): void {
     if (result.canceled || result.filePaths.length === 0) {
       return null;
     }
-    const filePath = result.filePaths[0];
-    const buf = fs.readFileSync(filePath);
-    return {
-      path: filePath,
-      name: path.basename(filePath),
-      data: buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength),
-    };
+    const resolved = path.resolve(result.filePaths[0]);
+    if (!resolved.toLowerCase().endsWith('.xlsx')) {
+      dialog.showErrorBox('File không hợp lệ', 'Chỉ hỗ trợ file định dạng .xlsx.');
+      return null;
+    }
+    try {
+      const stat = await fs.promises.stat(resolved);
+      if (!stat.isFile()) {
+        dialog.showErrorBox('File không hợp lệ', 'Đường dẫn đã chọn không phải là file.');
+        return null;
+      }
+      if (stat.size > MAX_EXCEL_BYTES) {
+        dialog.showErrorBox('File quá lớn', 'File Excel vượt quá giới hạn 10 MB.');
+        return null;
+      }
+      const buf = await fs.promises.readFile(resolved);
+      allowedExcelPaths.add(toAllowlistKey(resolved));
+      await saveAllowedExcelPaths(allowlistFile, allowedExcelPaths);
+      return {
+        path: resolved,
+        name: path.basename(resolved),
+        data: buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength),
+      };
+    } catch (err) {
+      dialog.showErrorBox(
+        'Không thể đọc file Excel',
+        err instanceof Error ? err.message : 'Đã xảy ra lỗi khi đọc file.',
+      );
+      return null;
+    }
   });
 
-  ipcMain.handle('desktop:read-excel', async (_event, filePath: unknown) => {
+  ipcMain.handle('desktop:read-excel', async (event, filePath: unknown) => {
+    assertTrustedIpcSender(event);
     if (typeof filePath !== 'string' || !filePath.trim()) {
       return { ok: false, path: '', name: '', error: 'Đường dẫn file không hợp lệ.' };
     }
@@ -274,11 +444,23 @@ function registerIpc(dataDir: string): void {
     if (!resolved.toLowerCase().endsWith('.xlsx')) {
       return { ok: false, path: resolved, name: path.basename(resolved), error: 'Chỉ hỗ trợ file định dạng .xlsx.' };
     }
-    if (!fs.existsSync(resolved)) {
-      return { ok: false, path: resolved, name: path.basename(resolved), error: `Không tìm thấy file "${path.basename(resolved)}". File có thể đã bị di chuyển hoặc đổi tên.` };
+    if (!allowedExcelPaths.has(toAllowlistKey(resolved))) {
+      return {
+        ok: false,
+        path: resolved,
+        name: path.basename(resolved),
+        error: 'File này chưa được chọn qua hộp thoại của ứng dụng. Vui lòng chọn lại file Excel.',
+      };
     }
     try {
-      const buf = fs.readFileSync(resolved);
+      const stat = await fs.promises.stat(resolved);
+      if (!stat.isFile()) {
+        return { ok: false, path: resolved, name: path.basename(resolved), error: 'Đường dẫn không phải là file hợp lệ.' };
+      }
+      if (stat.size > MAX_EXCEL_BYTES) {
+        return { ok: false, path: resolved, name: path.basename(resolved), error: 'File Excel vượt quá giới hạn 10 MB.' };
+      }
+      const buf = await fs.promises.readFile(resolved);
       return {
         ok: true,
         path: resolved,
@@ -286,6 +468,15 @@ function registerIpc(dataDir: string): void {
         data: buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength),
       };
     } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (code === 'ENOENT') {
+        return {
+          ok: false,
+          path: resolved,
+          name: path.basename(resolved),
+          error: `Không tìm thấy file "${path.basename(resolved)}". File có thể đã bị di chuyển hoặc đổi tên.`,
+        };
+      }
       return {
         ok: false,
         path: resolved,
@@ -295,14 +486,22 @@ function registerIpc(dataDir: string): void {
     }
   });
 
-  ipcMain.handle('desktop:open-data-folder', async () => {
-    fs.mkdirSync(dataDir, { recursive: true });
+  ipcMain.handle('desktop:open-data-folder', async (event) => {
+    assertTrustedIpcSender(event);
+    await fs.promises.mkdir(dataDir, { recursive: true });
     await shell.openPath(dataDir);
     return true;
   });
 
-  ipcMain.handle('desktop:get-auto-start', () => getAutoStartEnabled());
-  ipcMain.handle('desktop:set-auto-start', (_event, enabled: unknown) => setAutoStartEnabled(Boolean(enabled)));
+  ipcMain.handle('desktop:get-auto-start', (event) => {
+    assertTrustedIpcSender(event);
+    return getAutoStartEnabled();
+  });
+
+  ipcMain.handle('desktop:set-auto-start', (event, enabled: unknown) => {
+    assertTrustedIpcSender(event);
+    return setAutoStartEnabled(Boolean(enabled));
+  });
 }
 
 async function bootstrap(): Promise<void> {
@@ -354,21 +553,27 @@ if (!gotSingleLock) {
     });
   });
 
-  app.on('before-quit', async (event) => {
-    if (backend && !isQuitting) {
-      isQuitting = true;
+  app.on('before-quit', (event) => {
+    isQuitting = true;
+    if (backend !== null) {
       event.preventDefault();
-      try {
-        await backend.close();
-      } catch {
-        // ignore close error on shutdown
-      }
-      backend = null;
-      app.quit();
-    } else if (backend) {
-      const b = backend;
-      backend = null;
-      await b.close().catch(() => {});
+      if (closingBackend) return;
+      closingBackend = true;
+      const instance = backend;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, 10_000);
+        if (typeof timer.unref === 'function') timer.unref();
+      });
+      void Promise.race([
+        instance.close().catch(() => {}),
+        timeout,
+      ]).finally(() => {
+        if (timer) clearTimeout(timer);
+        backend = null;
+        closingBackend = false;
+        app.quit();
+      });
     }
   });
 

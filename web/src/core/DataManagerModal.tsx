@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { SystemDataSummary } from '../../../shared/src/contracts.js';
 import { ApiError, classesApi, lessonsApi, systemApi } from './api.js';
 import { ConfirmModal } from './ConfirmModal.js';
+import { useModalFocus } from './useModalFocus.js';
 
 export interface DataManagerModalProps {
   open: boolean;
@@ -45,16 +46,12 @@ export function DataManagerModal({ open, onClose, onDataChanged }: DataManagerMo
     void loadSummary();
   }, [open, loadSummary]);
 
-  useEffect(() => {
-    if (!open || pendingAction) return;
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape' && !busy) {
-        onClose();
-      }
-    }
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, pendingAction, busy, onClose]);
+  const dialogRef = useModalFocus<HTMLDivElement>(open, {
+    active: open && !pendingAction,
+    onEscape: () => {
+      if (!busy && !pendingAction) onClose();
+    },
+  });
 
   if (!open) return null;
 
@@ -76,19 +73,35 @@ export function DataManagerModal({ open, onClose, onDataChanged }: DataManagerMo
         const res = await classesApi.removeAll();
         msg = `Đã xóa toàn bộ ${res.deletedClasses} lớp học (và ${res.deletedLessons} buổi học liên kết).`;
       } else if (pendingAction === 'reset_app') {
-        const res = await systemApi.reset({
+        const res = (await systemApi.reset({
           confirm: true,
           resetZaloProfile,
-        });
+        })) as typeof systemApi.reset extends (...args: never[]) => Promise<infer R>
+          ? R & { warning?: string }
+          : never;
         try {
           localStorage.removeItem(LAST_EXCEL_PATH_KEY);
           localStorage.removeItem(LAST_EXCEL_NAME_KEY);
         } catch {
           // ignore storage errors
         }
+        const warningText = res.warning?.trim();
         msg =
           `Đã đặt lại ứng dụng về như mới (${res.cleared.classes} lớp, ${res.cleared.lessons} buổi học, ${res.cleared.logs} nhật ký)` +
-          (res.cleared.zaloProfileCleared ? ' và đã xóa phiên đăng nhập Zalo.' : '.');
+          (res.cleared.zaloProfileCleared ? ' và đã xóa phiên đăng nhập Zalo.' : '.') +
+          (warningText ? ` Lưu ý: ${warningText}` : '');
+
+        setPendingAction(null);
+        setResetZaloProfile(false);
+        if (warningText) {
+          setError(warningText);
+          setFeedback(msg);
+        } else {
+          setFeedback(msg);
+        }
+        await loadSummary();
+        onDataChanged(msg);
+        return;
       }
 
       setPendingAction(null);
@@ -150,7 +163,9 @@ export function DataManagerModal({ open, onClose, onDataChanged }: DataManagerMo
             <ul className="modal-list">
               <li><strong>{summary?.classes ?? 0}</strong> lớp học</li>
               <li><strong>{summary?.lessons ?? 0}</strong> buổi học</li>
-              <li><strong>{summary?.templates ?? 0}</strong> mẫu tin riêng (giữ lại mẫu mặc định)</li>
+              <li>
+                <strong>{summary?.templates ?? 0}</strong> mẫu tin tùy chỉnh (và khôi phục mẫu mặc định về gốc)
+              </li>
               <li><strong>{summary?.presets ?? 0}</strong> cấu hình map cột Excel</li>
               <li><strong>{summary?.logs ?? 0}</strong> nhật ký gửi &amp; ảnh chụp lỗi</li>
             </ul>
@@ -170,14 +185,15 @@ export function DataManagerModal({ open, onClose, onDataChanged }: DataManagerMo
       <div
         className="modal-backdrop"
         role="dialog"
-        aria-modal="true"
+        aria-modal={pendingAction ? undefined : true}
+        aria-hidden={Boolean(pendingAction)}
         aria-labelledby="data-manager-title"
         data-testid="data-manager-modal"
         onClick={() => {
           if (!busy && !pendingAction) onClose();
         }}
       >
-        <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <div ref={dialogRef} className="modal-card" tabIndex={-1} onClick={(e) => e.stopPropagation()}>
           <div className="modal-header">
             <div>
               <h3 id="data-manager-title" className="modal-title">
@@ -281,7 +297,9 @@ export function DataManagerModal({ open, onClose, onDataChanged }: DataManagerMo
               <div className="dm-action-row dm-action-danger">
                 <div>
                   <strong>Reset toàn bộ app về như mới</strong>
-                  <p>Xóa sạch lớp học, lịch học, mẫu riêng, preset Excel, nhật ký và cài đặt.</p>
+                  <p>
+                    Xóa sạch lớp học, lịch học, mẫu tùy chỉnh (khôi phục mẫu mặc định về gốc), preset Excel, nhật ký và cài đặt.
+                  </p>
                 </div>
                 <button
                   type="button"

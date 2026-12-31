@@ -5,7 +5,7 @@ import type {
   Lesson,
   LessonStatus,
 } from '../../../../shared/src/contracts.js';
-import { ApiError, apiFetch } from '../../core/api.js';
+import { ApiError, apiFetch, notifyUnauthorized } from '../../core/api.js';
 
 export interface ExcelRowError {
   sheet: string;
@@ -58,6 +58,7 @@ export interface ExcelPreviewItem {
   notes: string;
   existing_status: LessonStatus | null;
   next_status: LessonStatus;
+  has_custom_message?: boolean;
   rendered_message: string;
 }
 
@@ -101,6 +102,15 @@ export const excelApi = {
       method: 'GET',
       credentials: 'include',
     });
+    if (res.status === 401) {
+      const errData = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
+      notifyUnauthorized();
+      throw new ApiError(
+        401,
+        errData.error || 'Phiên đăng nhập đã hết hạn.',
+        errData.code || 'UNAUTHORIZED',
+      );
+    }
     if (!res.ok) {
       const errData = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
       throw new ApiError(

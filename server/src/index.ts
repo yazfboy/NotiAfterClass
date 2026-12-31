@@ -4,15 +4,13 @@ import { createLogger } from './core/logger.js';
 
 const preConfig = resolveConfig();
 const preLogger = createLogger(preConfig.silentLogs);
-const isWeakAdminPassword = preConfig.adminPasswordIsDefault || preConfig.adminPassword.length < 8;
 const mustEnforceStrongPassword =
   !preConfig.desktopMode &&
-  (preConfig.requireStrongAdminPassword ||
-    (process.env.NODE_ENV === 'production' && preConfig.zaloMode === 'real'));
+  (preConfig.requireStrongAdminPassword || process.env.NODE_ENV === 'production');
 
-if (mustEnforceStrongPassword && isWeakAdminPassword) {
+if (mustEnforceStrongPassword && preConfig.isWeakAdminPassword) {
   preLogger.error(
-    'Refusing to start: ADMIN_PASSWORD must be explicitly configured with a strong value (at least 8 characters, not the default) when running in production with ZALO_MODE=real or when REQUIRE_STRONG_ADMIN_PASSWORD=true.',
+    'Refusing to start: ADMIN_PASSWORD must be explicitly configured with a strong value (at least 12 characters, not a known placeholder) when running in production or when REQUIRE_STRONG_ADMIN_PASSWORD=true.',
     { zalo_mode: preConfig.zaloMode, node_env: process.env.NODE_ENV ?? 'development' },
   );
   process.exit(1);

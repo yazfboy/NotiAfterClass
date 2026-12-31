@@ -1,41 +1,25 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { Router, type Request, type Response } from 'express';
-import type { MessageTemplate } from '../../../../shared/src/contracts.js';
+import {
+  DEFAULT_TEMPLATE_BODY,
+  DEFAULT_TEMPLATE_NAME,
+  TEMPLATE_VARIABLES,
+  renderLessonMessage,
+  type MessageTemplate,
+  type RenderLessonInput,
+} from '../../../../shared/src/index.js';
 import { getClassById } from '../../core/classes.js';
 import type { AppContext, ModuleDefinition } from '../../core/context.js';
+import { runInTransaction } from '../../core/db.js';
 import { HttpError } from '../../core/errors.js';
 
-export const DEFAULT_TEMPLATE_NAME = 'Mẫu mặc định';
-
-export const DEFAULT_TEMPLATE_BODY = [
-  'Lớp {{class_name}} – Nội dung buổi học ngày {{lesson_date}}',
-  '',
-  'Hôm nay lớp mình đã học: {{topic}}.',
-  '{{#if homework}}',
-  'Bài tập về nhà: {{homework}}',
-  '{{/if}}',
-  '{{#if notes}}',
-  'Lời dặn: {{notes}}',
-  '{{/if}}',
-].join('\n');
-
-export const TEMPLATE_VARIABLES = [
-  { key: 'class_name', label: 'Tên lớp', token: '{{class_name}}' },
-  { key: 'lesson_date', label: 'Ngày học', token: '{{lesson_date}}' },
-  { key: 'end_time', label: 'Giờ kết thúc', token: '{{end_time}}' },
-  { key: 'topic', label: 'Nội dung buổi học', token: '{{topic}}' },
-  { key: 'homework', label: 'Bài tập về nhà', token: '{{homework}}' },
-  { key: 'notes', label: 'Lời dặn', token: '{{notes}}' },
-] as const;
-
-export interface RenderLessonInput {
-  className: string;
-  lessonDate: string;
-  topic: string;
-  homework?: string | null;
-  notes?: string | null;
-  endTime?: string | null;
-}
+export {
+  DEFAULT_TEMPLATE_BODY,
+  DEFAULT_TEMPLATE_NAME,
+  TEMPLATE_VARIABLES,
+  renderLessonMessage,
+  type RenderLessonInput,
+};
 
 export interface TemplateWithClass extends MessageTemplate {
   class_name: string | null;
@@ -75,11 +59,6 @@ function mapTemplateRow(row: TemplateRow): TemplateWithClass {
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
-}
-
-function cleanString(value: string | null | undefined): string {
-  if (typeof value !== 'string') return '';
-  return value.trim();
 }
 
 function parseTemplateId(raw: string): number {
@@ -132,63 +111,12 @@ function validateTemplateBody(value: unknown): string {
   return normalized;
 }
 
-/**
- * Render a lesson notification message from a template body.
- * Supports both {{variable}} and {variable} placeholders as well as
- * conditional blocks {{#if variable}}...{{/if}} that hide empty sections.
- */
-export function renderLessonMessage(
-  input: RenderLessonInput,
-  templateBody?: string | null,
-): string {
-  const tpl = templateBody && templateBody.trim() ? templateBody : DEFAULT_TEMPLATE_BODY;
-
-  const vars: Record<string, string> = {
-    class_name: cleanString(input.className),
-    lesson_date: cleanString(input.lessonDate),
-    topic: cleanString(input.topic),
-    homework: cleanString(input.homework),
-    notes: cleanString(input.notes),
-    end_time: cleanString(input.endTime),
-  };
-
-  // Process conditional blocks: {{#if var}}...{{/if}}
-  // Loop handles consecutive or nested blocks cleanly.
-  let withConditionals = tpl;
-  const conditionalRegex = /\{\{#if\s+([a-z_]+)\s*\}\}\r?\n?([\s\S]*?)\{\{\/if\}\}\r?\n?/gi;
-  let prev = '';
-  let guard = 0;
-  while (withConditionals !== prev && guard < 10) {
-    prev = withConditionals;
-    guard += 1;
-    withConditionals = withConditionals.replace(
-      conditionalRegex,
-      (_match, key: string, content: string) => {
-        const val = vars[key.toLowerCase()] ?? '';
-        return val.length > 0 ? content : '';
-      },
-    );
+function validateIsActive(value: unknown, fallback: boolean): boolean {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'boolean') {
+    throw new HttpError(400, 'Trường is_active phải là kiểu đúng/sai (boolean).', 'VALIDATION_ERROR');
   }
-
-  // Replace double-brace {{var}} placeholders first, then single-brace {var}
-  const replaceDouble = withConditionals.replace(/\{\{\s*([a-z_]+)\s*\}\}/gi, (_match, key: string) => {
-    const normalized = key.toLowerCase();
-    return Object.prototype.hasOwnProperty.call(vars, normalized) ? vars[normalized] : '';
-  });
-
-  const rendered = replaceDouble.replace(/\{\s*([a-z_]+)\s*\}/gi, (_match, key: string) => {
-    const normalized = key.toLowerCase();
-    return Object.prototype.hasOwnProperty.call(vars, normalized) ? vars[normalized] : '';
-  });
-
-  // Normalize line endings, remove trailing spaces per line, collapse excessive blank lines
-  return rendered
-    .replace(/\r\n/g, '\n')
-    .split('\n')
-    .map((line) => line.trimEnd())
-    .join('\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  return value;
 }
 
 export function ensureDefaultTemplate(db: DatabaseSync, nowIso: string): TemplateWithClass {
@@ -455,23 +383,28 @@ export function createTemplatesModule(ctx: AppContext): ModuleDefinition {
 
     const name = validateTemplateName(input.name);
     const body = validateTemplateBody(input.body);
-    const isActive = input.is_active === undefined ? true : Boolean(input.is_active);
+    const isActive = validateIsActive(input.is_active, true);
     const nowIso = ctx.now().toISOString();
 
-    const result = ctx.db
-      .prepare(
-        `INSERT INTO templates (class_id, name, body, is_active, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      )
-      .run(classId, name, body, isActive ? 1 : 0, nowIso, nowIso);
+    const { template, rerenderedCount } = runInTransaction(ctx.db, () => {
+      const result = ctx.db
+        .prepare(
+          `INSERT INTO templates (class_id, name, body, is_active, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .run(classId, name, body, isActive ? 1 : 0, nowIso, nowIso);
 
-    const createdId = Number(result.lastInsertRowid);
-    if (isActive) {
-      deactivateSiblings(ctx.db, classId, createdId, nowIso);
-    }
+      const createdId = Number(result.lastInsertRowid);
+      if (isActive) {
+        deactivateSiblings(ctx.db, classId, createdId, nowIso);
+      }
 
-    const rerenderedCount = isActive ? rerenderUnsentLessons(ctx.db, { classId, nowIso }) : 0;
-    const template = getTemplateById(ctx.db, createdId);
+      const count = isActive ? rerenderUnsentLessons(ctx.db, { classId, nowIso }) : 0;
+      return {
+        template: getTemplateById(ctx.db, createdId),
+        rerenderedCount: count,
+      };
+    });
 
     res.status(201).json({
       template,
@@ -481,48 +414,56 @@ export function createTemplatesModule(ctx: AppContext): ModuleDefinition {
 
   const handleUpdate = (req: Request, res: Response): void => {
     const id = parseTemplateId(String(req.params.id));
-    const existing = getTemplateById(ctx.db, id);
-    if (!existing) {
-      throw new HttpError(404, 'Không tìm thấy mẫu tin nhắn.', 'TEMPLATE_NOT_FOUND');
-    }
     if (typeof req.body !== 'object' || req.body === null) {
       throw new HttpError(400, 'Dữ liệu cập nhật template không hợp lệ.', 'VALIDATION_ERROR');
     }
-
     const input = req.body as Record<string, unknown>;
-    const nextClassId = input.class_id !== undefined ? parseOptionalClassId(input.class_id) : existing.class_id;
-    if (nextClassId !== null && !getClassById(ctx.db, nextClassId)) {
-      throw new HttpError(404, 'Không tìm thấy lớp học được chọn.', 'CLASS_NOT_FOUND');
-    }
-
-    const nextName = input.name !== undefined ? validateTemplateName(input.name) : existing.name;
-    const nextBody = input.body !== undefined ? validateTemplateBody(input.body) : existing.body;
-    const nextIsActive = input.is_active !== undefined ? Boolean(input.is_active) : existing.is_active;
     const nowIso = ctx.now().toISOString();
 
-    ctx.db
-      .prepare(
-        `UPDATE templates
-         SET class_id = ?, name = ?, body = ?, is_active = ?, updated_at = ?
-         WHERE id = ?`,
-      )
-      .run(nextClassId, nextName, nextBody, nextIsActive ? 1 : 0, nowIso, id);
+    const { template, rerenderedCount } = runInTransaction(ctx.db, () => {
+      const existing = getTemplateById(ctx.db, id);
+      if (!existing) {
+        throw new HttpError(404, 'Không tìm thấy mẫu tin nhắn.', 'TEMPLATE_NOT_FOUND');
+      }
 
-    if (nextIsActive) {
-      deactivateSiblings(ctx.db, nextClassId, id, nowIso);
-    }
+      const nextClassId =
+        input.class_id !== undefined ? parseOptionalClassId(input.class_id) : existing.class_id;
+      if (nextClassId !== null && !getClassById(ctx.db, nextClassId)) {
+        throw new HttpError(404, 'Không tìm thấy lớp học được chọn.', 'CLASS_NOT_FOUND');
+      }
 
-    let rerenderedCount = 0;
-    if (existing.class_id === null || nextClassId === null) {
-      rerenderedCount = rerenderUnsentLessons(ctx.db, { classId: null, nowIso });
-    } else if (existing.class_id !== nextClassId) {
-      rerenderedCount += rerenderUnsentLessons(ctx.db, { classId: existing.class_id, nowIso });
-      rerenderedCount += rerenderUnsentLessons(ctx.db, { classId: nextClassId, nowIso });
-    } else {
-      rerenderedCount = rerenderUnsentLessons(ctx.db, { classId: nextClassId, nowIso });
-    }
+      const nextName = input.name !== undefined ? validateTemplateName(input.name) : existing.name;
+      const nextBody = input.body !== undefined ? validateTemplateBody(input.body) : existing.body;
+      const nextIsActive = validateIsActive(input.is_active, existing.is_active);
 
-    const template = getTemplateById(ctx.db, id);
+      ctx.db
+        .prepare(
+          `UPDATE templates
+           SET class_id = ?, name = ?, body = ?, is_active = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(nextClassId, nextName, nextBody, nextIsActive ? 1 : 0, nowIso, id);
+
+      if (nextIsActive) {
+        deactivateSiblings(ctx.db, nextClassId, id, nowIso);
+      }
+
+      let count = 0;
+      if (existing.class_id === null || nextClassId === null) {
+        count = rerenderUnsentLessons(ctx.db, { classId: null, nowIso });
+      } else if (existing.class_id !== nextClassId) {
+        count += rerenderUnsentLessons(ctx.db, { classId: existing.class_id, nowIso });
+        count += rerenderUnsentLessons(ctx.db, { classId: nextClassId, nowIso });
+      } else {
+        count = rerenderUnsentLessons(ctx.db, { classId: nextClassId, nowIso });
+      }
+
+      return {
+        template: getTemplateById(ctx.db, id),
+        rerenderedCount: count,
+      };
+    });
+
     res.status(200).json({
       template,
       rerendered_count: rerenderedCount,
@@ -534,16 +475,32 @@ export function createTemplatesModule(ctx: AppContext): ModuleDefinition {
 
   router.delete('/:id', (req: Request, res: Response) => {
     const id = parseTemplateId(String(req.params.id));
-    const existing = getTemplateById(ctx.db, id);
-    if (!existing) {
-      throw new HttpError(404, 'Không tìm thấy mẫu tin nhắn.', 'TEMPLATE_NOT_FOUND');
-    }
-
     const nowIso = ctx.now().toISOString();
-    ctx.db.prepare('DELETE FROM templates WHERE id = ?').run(id);
-    const rerenderedCount = existing.is_active
-      ? rerenderUnsentLessons(ctx.db, { classId: existing.class_id, nowIso })
-      : 0;
+
+    const rerenderedCount = runInTransaction(ctx.db, () => {
+      const existing = getTemplateById(ctx.db, id);
+      if (!existing) {
+        throw new HttpError(404, 'Không tìm thấy mẫu tin nhắn.', 'TEMPLATE_NOT_FOUND');
+      }
+
+      if (existing.class_id === null) {
+        const globalCount = Number(
+          (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM templates WHERE class_id IS NULL').get() as { cnt: number }).cnt,
+        );
+        if (globalCount <= 1) {
+          throw new HttpError(
+            409,
+            'Không thể xóa mẫu chung mặc định cuối cùng. Hãy chỉnh sửa mẫu này hoặc tạo mẫu chung khác trước khi xóa.',
+            'LAST_GLOBAL_TEMPLATE',
+          );
+        }
+      }
+
+      ctx.db.prepare('DELETE FROM templates WHERE id = ?').run(id);
+      return existing.is_active
+        ? rerenderUnsentLessons(ctx.db, { classId: existing.class_id, nowIso })
+        : 0;
+    });
 
     res.status(200).json({
       ok: true,

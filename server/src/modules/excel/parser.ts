@@ -5,6 +5,11 @@ import type {
   ExcelMode,
 } from '../../../../shared/src/contracts.js';
 import { HttpError } from '../../core/errors.js';
+import { isValidCalendarYmd } from '../../core/time.js';
+
+export const MAX_SHEETS = 50;
+export const MAX_ROWS_PER_SHEET = 5000;
+export const MAX_COLS = 100;
 
 export type ColumnKey = keyof ExcelColumnMapping;
 
@@ -92,7 +97,18 @@ export function unwrapCellValue(value: ExcelJS.CellValue): unknown {
   if (value === null || value === undefined) return '';
   if (value instanceof Date) return value;
   if (typeof value === 'object') {
+    if ('error' in value && value.error !== undefined) {
+      // Formula error cell (e.g. #REF!, #DIV/0!, #VALUE!) — never emit "[object Object]".
+      return null;
+    }
     if ('result' in value && value.result !== undefined) {
+      if (
+        typeof value.result === 'object' &&
+        value.result !== null &&
+        'error' in value.result
+      ) {
+        return null;
+      }
       return value.result;
     }
     if ('richText' in value && Array.isArray(value.richText)) {
@@ -124,20 +140,13 @@ export function cellToString(value: ExcelJS.CellValue): string {
   return String(unwrapped).trim();
 }
 
-function isValidYmd(year: number, month: number, day: number): boolean {
-  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
-  const check = new Date(Date.UTC(year, month - 1, day));
-  return (
-    check.getUTCFullYear() === year &&
-    check.getUTCMonth() === month - 1 &&
-    check.getUTCDate() === day
-  );
-}
-
 export function parseLessonDate(value: ExcelJS.CellValue): string | null {
   const unwrapped = unwrapCellValue(value);
   if (unwrapped instanceof Date && !Number.isNaN(unwrapped.getTime())) {
     const y = unwrapped.getUTCFullYear();
+    if (y < 1970 || y > 2100) {
+      return null;
+    }
     const m = String(unwrapped.getUTCMonth() + 1).padStart(2, '0');
     const d = String(unwrapped.getUTCDate()).padStart(2, '0');
     return `${y}-${m}-${d}`;
@@ -150,7 +159,7 @@ export function parseLessonDate(value: ExcelJS.CellValue): string | null {
     const year = Number(isoMatch[1]);
     const month = Number(isoMatch[2]);
     const day = Number(isoMatch[3]);
-    return isValidYmd(year, month, day) ? str : null;
+    return isValidCalendarYmd(year, month, day) ? str : null;
   }
 
   const dmyMatch = DATE_DMY_REGEX.exec(str);
@@ -158,7 +167,7 @@ export function parseLessonDate(value: ExcelJS.CellValue): string | null {
     const day = Number(dmyMatch[1]);
     const month = Number(dmyMatch[2]);
     const year = Number(dmyMatch[3]);
-    if (!isValidYmd(year, month, day)) return null;
+    if (!isValidCalendarYmd(year, month, day)) return null;
     return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
   }
 
@@ -201,12 +210,15 @@ export function parseSlotIndex(value: ExcelJS.CellValue): number {
 }
 
 export function isRowEmpty(row: ExcelJS.Row, columnCount: number): boolean {
-  for (let col = 1; col <= columnCount; col++) {
-    if (cellToString(row.getCell(col).value).length > 0) {
-      return false;
+  const maxCol = Math.min(columnCount, MAX_COLS);
+  let empty = true;
+  row.eachCell({ includeEmpty: false }, (cell, colNumber) => {
+    if (!empty || colNumber > maxCol) return;
+    if (cellToString(cell.value).length > 0) {
+      empty = false;
     }
-  }
-  return true;
+  });
+  return empty;
 }
 
 export interface HeaderInfo {
@@ -224,6 +236,7 @@ export function readHeaderInfo(worksheet: ExcelJS.Worksheet, headerRowNum: numbe
   const headerByCol = new Map<number, string>();
 
   row.eachCell({ includeEmpty: false }, (cell, colNumber) => {
+    if (colNumber > MAX_COLS) return;
     const label = cellToString(cell.value);
     if (!label) return;
     headers.push(label);
@@ -329,6 +342,13 @@ export async function loadWorkbookFromBuffer(buffer: Buffer): Promise<ExcelJS.Wo
   if (workbook.worksheets.length === 0) {
     throw new HttpError(400, 'File Excel không có sheet dữ liệu nào.', 'EMPTY_WORKBOOK');
   }
+  if (workbook.worksheets.length > MAX_SHEETS) {
+    throw new HttpError(
+      400,
+      `File Excel vượt quá giới hạn ${MAX_SHEETS} sheet.`,
+      'EXCEL_LIMIT_EXCEEDED',
+    );
+  }
   return workbook;
 }
 
@@ -339,10 +359,13 @@ export function extractSampleRows(
   limit = 5,
 ): Array<Record<string, string>> {
   const samples: Array<Record<string, string>> = [];
-  const maxCol = Math.max(worksheet.columnCount, ...Array.from(headerInfo.headerByCol.keys()));
-  for (let r = headerRowNum + 1; r <= worksheet.rowCount && samples.length < limit; r++) {
-    const row = worksheet.getRow(r);
-    if (isRowEmpty(row, maxCol)) continue;
+  const maxCol = Math.min(
+    Math.max(worksheet.columnCount, ...Array.from(headerInfo.headerByCol.keys()), 0),
+    MAX_COLS,
+  );
+  worksheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
+    if (rowNumber <= headerRowNum || samples.length >= limit) return;
+    if (isRowEmpty(row, maxCol)) return;
     const obj: Record<string, string> = {};
     for (const [col, header] of headerInfo.headerByCol.entries()) {
       if (!(header in obj)) {
@@ -350,7 +373,7 @@ export function extractSampleRows(
       }
     }
     samples.push(obj);
-  }
+  });
   return samples;
 }
 
@@ -563,21 +586,44 @@ export function parseWorkbookLessons(
 
     processedSheets.push(worksheet.name);
 
-    const maxCol = Math.max(
-      worksheet.columnCount,
-      ...Object.values(indices).filter((n): n is number => typeof n === 'number'),
+    const maxCol = Math.min(
+      Math.max(
+        worksheet.columnCount,
+        ...Object.values(indices).filter((n): n is number => typeof n === 'number'),
+        0,
+      ),
+      MAX_COLS,
     );
 
-    for (let rowNumber = headerRow + 1; rowNumber <= worksheet.rowCount; rowNumber++) {
-      const row = worksheet.getRow(rowNumber);
-      if (isRowEmpty(row, maxCol)) continue;
+    if (worksheet.actualColumnCount > MAX_COLS) {
+      throw new HttpError(
+        400,
+        `Sheet "${worksheet.name}" vượt quá giới hạn ${MAX_COLS} cột.`,
+        'EXCEL_LIMIT_EXCEEDED',
+      );
+    }
+
+    let seenNonEmptyDataRows = 0;
+
+    worksheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
+      if (rowNumber <= headerRow) return;
+      if (isRowEmpty(row, maxCol)) return;
+
+      seenNonEmptyDataRows += 1;
+      if (seenNonEmptyDataRows > MAX_ROWS_PER_SHEET) {
+        throw new HttpError(
+          400,
+          `Sheet "${worksheet.name}" vượt quá giới hạn ${MAX_ROWS_PER_SHEET} dòng dữ liệu.`,
+          'EXCEL_LIMIT_EXCEEDED',
+        );
+      }
 
       let cls: ClassConfig | null = sheetClass;
       if (mode === 'single_sheet') {
         const classNameRaw = cellToString(row.getCell(indices.class_name!).value);
         if (!classNameRaw) {
           errors.push({ sheet: worksheet.name, row: rowNumber, message: 'Thiếu tên lớp.' });
-          continue;
+          return;
         }
         cls = classByName.get(classNameRaw.toLowerCase()) ?? null;
         if (!cls) {
@@ -586,11 +632,11 @@ export function parseWorkbookLessons(
             row: rowNumber,
             message: `Không tìm thấy lớp "${classNameRaw}" trong danh sách lớp học.`,
           });
-          continue;
+          return;
         }
       }
 
-      if (!cls) continue;
+      if (!cls) return;
 
       const lessonDate = parseLessonDate(row.getCell(indices.lesson_date!).value);
       if (!lessonDate) {
@@ -599,7 +645,7 @@ export function parseWorkbookLessons(
           row: rowNumber,
           message: 'Ngày học không hợp lệ (dùng YYYY-MM-DD hoặc DD/MM/YYYY).',
         });
-        continue;
+        return;
       }
 
       const slotIndex = indices.slot_index ? parseSlotIndex(row.getCell(indices.slot_index).value) : 1;
@@ -609,7 +655,7 @@ export function parseWorkbookLessons(
           row: rowNumber,
           message: 'Ca học phải là số nguyên dương (mặc định 1).',
         });
-        continue;
+        return;
       }
 
       const topic = cellToString(row.getCell(indices.topic!).value);
@@ -619,7 +665,7 @@ export function parseWorkbookLessons(
           row: rowNumber,
           message: 'Nội dung buổi học không được để trống.',
         });
-        continue;
+        return;
       }
 
       const homework = indices.homework ? cellToString(row.getCell(indices.homework).value) : '';
@@ -635,7 +681,7 @@ export function parseWorkbookLessons(
             row: rowNumber,
             message: 'Giờ kết thúc không hợp lệ (dùng HH:mm).',
           });
-          continue;
+          return;
         }
         endTime = parsedTime;
       }
@@ -647,7 +693,7 @@ export function parseWorkbookLessons(
           row: rowNumber,
           message: `Trùng buổi học (Lớp ${cls.name}, ngày ${lessonDate}, ca ${slotIndex}) với dòng trước trong cùng file.`,
         });
-        continue;
+        return;
       }
       seenKeys.add(dedupeKey);
 
@@ -662,7 +708,7 @@ export function parseWorkbookLessons(
         notes,
         end_time: endTime,
       });
-    }
+    });
   }
 
   return {

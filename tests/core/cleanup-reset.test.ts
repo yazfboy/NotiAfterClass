@@ -189,10 +189,18 @@ test('Cleanup & Reset APIs enforce auth, guard sending lessons, clear selectivel
     // Force-delete class 9B (has lessons): default DELETE returns 409, ?force=true deletes class + lessons
     const del9BDefault = await fetch(`${base}/api/classes/${cls9B.id}`, { method: 'DELETE', headers: { Cookie: cookie } });
     assert.equal(del9BDefault.status, 409);
+    const del9BDefaultBody = (await del9BDefault.json()) as { code: string };
+    assert.equal(del9BDefaultBody.code, 'CLASS_HAS_LESSONS');
     const del9BForce = await fetch(`${base}/api/classes/${cls9B.id}?force=true`, { method: 'DELETE', headers: { Cookie: cookie } });
     assert.equal(del9BForce.status, 200);
     const del9BJson = (await del9BForce.json()) as { deletedLessons: number };
     assert.equal(del9BJson.deletedLessons, 2);
+
+    // DELETE /api/classes without ?confirm=true must return 400 CONFIRMATION_REQUIRED (FIX-16)
+    const delAllNoConfirm = await fetch(`${base}/api/classes`, { method: 'DELETE', headers: { Cookie: cookie } });
+    assert.equal(delAllNoConfirm.status, 400);
+    const delAllNoConfirmBody = (await delAllNoConfirm.json()) as { code: string };
+    assert.equal(delAllNoConfirmBody.code, 'CONFIRMATION_REQUIRED');
 
     // Clear logs removes log row and screenshot file
     assert.equal(fs.existsSync(shotPath), true);
@@ -467,27 +475,44 @@ test('Reset preserves zalo_mode unless resetZaloProfile=true, and dry-run sent l
     const health = (await (await fetch(`${base}/api/health`)).json()) as { zalo_mode: string };
     assert.equal(health.zalo_mode, 'dry-run');
 
-    const ts = new Date().toISOString();
+    const nowIso = new Date().toISOString();
+    const pastIso = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+    const futureIso = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
     const clsId = Number(
       app3.db
         .prepare("INSERT INTO classes (name, zalo_group_name, default_end_time, grace_minutes, require_approval, active, created_at, updated_at) VALUES ('9A', 'Lớp 9A', '19:30', 15, 0, 1, ?, ?)")
-        .run(ts, ts).lastInsertRowid,
+        .run(nowIso, nowIso).lastInsertRowid,
+    );
+    const clsApprovalId = Number(
+      app3.db
+        .prepare("INSERT INTO classes (name, zalo_group_name, default_end_time, grace_minutes, require_approval, active, created_at, updated_at) VALUES ('9B', 'Lớp 9B', '19:30', 15, 1, 1, ?, ?)")
+        .run(nowIso, nowIso).lastInsertRowid,
     );
     const dryLessonId = Number(
       app3.db
         .prepare("INSERT INTO lessons (class_id, lesson_date, slot_index, topic, rendered_message, end_time, scheduled_send_at, status, created_at, updated_at) VALUES (?, '2026-12-30', 1, 'Dry', 'Dry msg', '19:30', ?, 'scheduled', ?, ?)")
-        .run(clsId, ts, ts, ts).lastInsertRowid,
+        .run(clsId, pastIso, nowIso, nowIso).lastInsertRowid,
+    );
+    const dryFutureLessonId = Number(
+      app3.db
+        .prepare("INSERT INTO lessons (class_id, lesson_date, slot_index, topic, rendered_message, end_time, scheduled_send_at, status, created_at, updated_at) VALUES (?, '2026-12-31', 1, 'Dry Future', 'Dry future msg', '19:30', ?, 'scheduled', ?, ?)")
+        .run(clsId, futureIso, nowIso, nowIso).lastInsertRowid,
+    );
+    const dryApprovalLessonId = Number(
+      app3.db
+        .prepare("INSERT INTO lessons (class_id, lesson_date, slot_index, topic, rendered_message, end_time, scheduled_send_at, status, created_at, updated_at) VALUES (?, '2026-12-31', 1, 'Dry Approval', 'Dry approval msg', '19:30', ?, 'scheduled', ?, ?)")
+        .run(clsApprovalId, futureIso, nowIso, nowIso).lastInsertRowid,
     );
     const realLessonId = Number(
       app3.db
-        .prepare("INSERT INTO lessons (class_id, lesson_date, slot_index, topic, rendered_message, end_time, scheduled_send_at, status, sent_at, created_at, updated_at) VALUES (?, '2026-12-31', 1, 'Real', 'Real msg', '19:30', ?, 'sent', ?, ?, ?)")
-        .run(clsId, ts, ts, ts, ts).lastInsertRowid,
+        .prepare("INSERT INTO lessons (class_id, lesson_date, slot_index, topic, rendered_message, end_time, scheduled_send_at, status, sent_at, created_at, updated_at) VALUES (?, '2026-12-31', 2, 'Real', 'Real msg', '19:30', ?, 'sent', ?, ?, ?)")
+        .run(clsId, nowIso, nowIso, nowIso, nowIso).lastInsertRowid,
     );
     app3.db
       .prepare("INSERT INTO send_logs (lesson_id, class_id, zalo_group_name, message, mode, dry_run, is_test, status, created_at) VALUES (?, ?, 'Lớp 9A', 'Real msg', 'real', 0, 0, 'sent', ?)")
-      .run(realLessonId, clsId, ts);
+      .run(realLessonId, clsId, nowIso);
 
-    // Send dryLessonId in dry-run mode
+    // Send dry-run lessons in dry-run mode
     const sendRes = await fetch(`${base}/api/lessons/${dryLessonId}/send`, { method: 'POST' });
     assert.equal(sendRes.status, 200);
     const sendJson = (await sendRes.json()) as { lesson: Lesson };
@@ -495,13 +520,32 @@ test('Reset preserves zalo_mode unless resetZaloProfile=true, and dry-run sent l
     assert.equal(sendJson.lesson.last_send_mode, 'dry-run');
     assert.equal(sendJson.lesson.last_send_dry_run, true);
 
+    const sendFutureRes = await fetch(`${base}/api/lessons/${dryFutureLessonId}/send`, { method: 'POST' });
+    assert.equal(sendFutureRes.status, 200);
+    const sendApprovalRes = await fetch(`${base}/api/lessons/${dryApprovalLessonId}/send`, { method: 'POST' });
+    assert.equal(sendApprovalRes.status, 200);
+
+    // FIX-20: Future dry-run lesson (require_approval=false) reopens to 'scheduled'
+    const reopenFuture = await fetch(`${base}/api/lessons/${dryFutureLessonId}/reopen-dry-run`, { method: 'POST' });
+    assert.equal(reopenFuture.status, 200);
+    const reopenFutureJson = (await reopenFuture.json()) as { lesson: Lesson };
+    assert.equal(reopenFutureJson.lesson.status, 'scheduled');
+    assert.equal(reopenFutureJson.lesson.sent_at, null);
+
+    // FIX-20: Future dry-run lesson (require_approval=true) reopens to 'pending_approval'
+    const reopenApproval = await fetch(`${base}/api/lessons/${dryApprovalLessonId}/reopen-dry-run`, { method: 'POST' });
+    assert.equal(reopenApproval.status, 200);
+    const reopenApprovalJson = (await reopenApproval.json()) as { lesson: Lesson };
+    assert.equal(reopenApprovalJson.lesson.status, 'pending_approval');
+    assert.equal(reopenApprovalJson.lesson.sent_at, null);
+
     // Cannot reopen a lesson sent in real mode
     const reopenReal = await fetch(`${base}/api/lessons/${realLessonId}/reopen-dry-run`, { method: 'POST' });
     assert.equal(reopenReal.status, 409);
     const reopenRealJson = (await reopenReal.json()) as { code: string };
     assert.equal(reopenRealJson.code, 'NOT_DRY_RUN_SENT');
 
-    // UI check: warning banner visible at desktop & mobile without overflow, and reopen button works
+    // UI check: warning banner visible at desktop & mobile without overflow, and past-due reopen -> pending_approval (FIX-20)
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const page = await context.newPage();
     await page.goto(base, { waitUntil: 'networkidle' });
@@ -515,13 +559,13 @@ test('Reset preserves zalo_mode unless resetZaloProfile=true, and dry-run sent l
     await page.locator(`[data-testid="reopen-dryrun-${dryLessonId}"]`).click();
     await page.waitForFunction(
       (id: number) =>
-        document.querySelector(`[data-testid="lesson-card-${id}"]`)?.getAttribute('data-lesson-status') === 'scheduled',
+        document.querySelector(`[data-testid="lesson-card-${id}"]`)?.getAttribute('data-lesson-status') === 'pending_approval',
       dryLessonId,
       { timeout: 10_000 },
     );
 
     const reopenedRes = (await (await fetch(`${base}/api/lessons/${dryLessonId}`)).json()) as { lesson: Lesson };
-    assert.equal(reopenedRes.lesson.status, 'scheduled');
+    assert.equal(reopenedRes.lesson.status, 'pending_approval');
     assert.equal(reopenedRes.lesson.sent_at, null);
     await context.close();
   } finally {

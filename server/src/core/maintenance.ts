@@ -1,7 +1,12 @@
 import { Router, type Request, type Response } from 'express';
-import type { SystemDataSummary, SystemResetResult } from '../../../shared/src/contracts.js';
-import type { AppContext } from './context.js';
-import { setSetting } from './db.js';
+import {
+  DEFAULT_TEMPLATE_BODY,
+  DEFAULT_TEMPLATE_NAME,
+  type SystemDataSummary,
+  type SystemResetResult,
+} from '../../../shared/src/index.js';
+import { tryAcquireExclusiveOp, type AppContext } from './context.js';
+import { runInTransaction, setSetting } from './db.js';
 import { HttpError } from './errors.js';
 import { ensureDefaultTemplate } from '../modules/templates/index.js';
 import { clearScreenshotFiles } from '../modules/zalo/index.js';
@@ -28,7 +33,14 @@ function getSystemSummary(ctx: AppContext): SystemDataSummary {
     ).cnt,
   );
   const templates = Number(
-    (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM templates WHERE class_id IS NOT NULL').get() as { cnt: number }).cnt,
+    (
+      ctx.db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM templates
+           WHERE NOT (class_id IS NULL AND name = ? AND body = ?)`,
+        )
+        .get(DEFAULT_TEMPLATE_NAME, DEFAULT_TEMPLATE_BODY) as { cnt: number }
+    ).cnt,
   );
   const presets = Number(
     (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM excel_presets').get() as { cnt: number }).cnt,
@@ -57,6 +69,18 @@ export function createMaintenanceRouter(
   });
 
   router.post('/reset', async (req: Request, res: Response, next) => {
+    const releaseExclusive = tryAcquireExclusiveOp(ctx.db);
+    if (!releaseExclusive) {
+      next(
+        new HttpError(
+          409,
+          'Đang có tác vụ gửi tin hoặc thao tác Zalo khác đang chạy. Vui lòng đợi xong rồi thử lại.',
+          'SEND_IN_PROGRESS',
+        ),
+      );
+      return;
+    }
+
     try {
       const body = (typeof req.body === 'object' && req.body !== null ? req.body : {}) as {
         confirm?: unknown;
@@ -71,22 +95,20 @@ export function createMaintenanceRouter(
         );
       }
 
-      const sendingRow = ctx.db
-        .prepare("SELECT COUNT(*) AS cnt FROM lessons WHERE status = 'sending'")
-        .get() as { cnt: number };
-      if (sendingRow.cnt > 0) {
-        throw new HttpError(
-          409,
-          'Đang có buổi học trong quá trình gửi. Vui lòng đợi gửi xong rồi thử lại.',
-          'SEND_IN_PROGRESS',
-        );
-      }
-
-      const before = getSystemSummary(ctx);
       const nowIso = ctx.now().toISOString();
+      const before = runInTransaction(ctx.db, () => {
+        const sendingRow = ctx.db
+          .prepare("SELECT COUNT(*) AS cnt FROM lessons WHERE status = 'sending'")
+          .get() as { cnt: number };
+        if (sendingRow.cnt > 0) {
+          throw new HttpError(
+            409,
+            'Đang có buổi học trong quá trình gửi. Vui lòng đợi gửi xong rồi thử lại.',
+            'SEND_IN_PROGRESS',
+          );
+        }
 
-      ctx.db.exec('BEGIN');
-      try {
+        const snapshot = getSystemSummary(ctx);
         ctx.db.prepare('DELETE FROM send_logs').run();
         ctx.db.prepare('DELETE FROM lessons').run();
         ctx.db.prepare('DELETE FROM templates').run();
@@ -99,19 +121,23 @@ export function createMaintenanceRouter(
           setSetting(ctx.db, 'zalo_mode', ctx.config.zaloMode, nowIso);
         }
         ensureDefaultTemplate(ctx.db, nowIso);
-        ctx.db.exec('COMMIT');
-      } catch (err) {
-        ctx.db.exec('ROLLBACK');
-        throw err;
-      }
+        return snapshot;
+      });
 
       const screenshots = clearScreenshotFiles(ctx.screenshotsDir);
       let zaloProfileCleared = false;
+      let warning: string | undefined;
       if (body.resetZaloProfile === true && options.resetZaloSession) {
         zaloProfileCleared = await options.resetZaloSession(true);
+        // Keep DB zalo_mode strictly consistent with in-memory config.zaloMode
+        setSetting(ctx.db, 'zalo_mode', ctx.config.zaloMode, ctx.now().toISOString());
+        if (!zaloProfileCleared) {
+          warning =
+            'Không thể xóa hoàn toàn thư mục hồ sơ trình duyệt Zalo (có thể đang bị chương trình khác khóa). Chế độ Zalo hiện tại được giữ đồng bộ.';
+        }
       }
 
-      const result: SystemResetResult = {
+      const result: SystemResetResult & { warning?: string } = {
         ok: true,
         cleared: {
           classes: before.classes,
@@ -122,11 +148,14 @@ export function createMaintenanceRouter(
           screenshots,
           zaloProfileCleared,
         },
+        ...(warning ? { warning } : {}),
       };
 
       res.status(200).json(result);
     } catch (err) {
       next(err);
+    } finally {
+      releaseExclusive();
     }
   });
 

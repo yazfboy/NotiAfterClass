@@ -8,6 +8,7 @@ import type {
 } from '../../../../shared/src/contracts.js';
 import { listClasses } from '../../core/classes.js';
 import type { AppContext, ModuleDefinition } from '../../core/context.js';
+import { runInTransaction } from '../../core/db.js';
 import { HttpError } from '../../core/errors.js';
 import { addMinutes, vietnamLocalToDate } from '../../core/time.js';
 import { getLessonById, listLessons } from '../lessons/index.js';
@@ -32,8 +33,23 @@ import { buildTemplateWorkbookBuffer, TEMPLATE_FILENAME } from './template.js';
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 10 * 1024 * 1024 },
+  limits: {
+    fileSize: 10 * 1024 * 1024,
+    files: 1,
+    fields: 20,
+    fieldSize: 64 * 1024,
+  },
 });
+
+function hasZipMagicBytes(buffer: Buffer): boolean {
+  return (
+    buffer.length >= 4 &&
+    buffer[0] === 0x50 &&
+    buffer[1] === 0x4b &&
+    buffer[2] === 0x03 &&
+    buffer[3] === 0x04
+  );
+}
 
 function handleSingleFileUpload(req: Request, res: Response, next: NextFunction): void {
   upload.single('file')(req, res, (err: unknown) => {
@@ -60,6 +76,13 @@ function assertXlsxFile(req: Request): Express.Multer.File {
   }
   if (!file.originalname.toLowerCase().endsWith('.xlsx')) {
     throw new HttpError(400, 'Chỉ hỗ trợ file định dạng .xlsx.', 'INVALID_FILE_TYPE');
+  }
+  if (!hasZipMagicBytes(file.buffer)) {
+    throw new HttpError(
+      400,
+      'Nội dung file không đúng định dạng Excel .xlsx hợp lệ (sai chữ ký ZIP).',
+      'INVALID_FILE_TYPE',
+    );
   }
   return file;
 }
@@ -171,7 +194,9 @@ interface PreviewItem {
   notes: string;
   existing_status: LessonStatus | null;
   next_status: LessonStatus;
+  has_custom_message: boolean;
   rendered_message: string;
+  effective_message: string;
 }
 
 export function createExcelModule(ctx: AppContext): ModuleDefinition {
@@ -299,14 +324,14 @@ export function createExcelModule(ctx: AppContext): ModuleDefinition {
         const items: PreviewItem[] = [];
 
         const existingStmt = ctx.db.prepare(
-          `SELECT id, status
+          `SELECT id, status, custom_message
            FROM lessons
            WHERE class_id = ? AND lesson_date = ? AND slot_index = ?`,
         );
 
         for (const r of parsed.parsedRows) {
           const existing = existingStmt.get(r.cls.id, r.lesson_date, r.slot_index) as
-            | { id: number; status: LessonStatus }
+            | { id: number; status: LessonStatus; custom_message: string | null }
             | undefined;
 
           const renderedMessage = renderLessonMessage(
@@ -320,6 +345,10 @@ export function createExcelModule(ctx: AppContext): ModuleDefinition {
             },
             getTpl(r.cls.id),
           );
+
+          const trimmedCustom = existing?.custom_message?.trim() ?? '';
+          const hasCustomMessage = trimmedCustom.length > 0;
+          const effectiveMessage = hasCustomMessage ? trimmedCustom : renderedMessage;
 
           if (!existing) {
             newCount += 1;
@@ -340,7 +369,9 @@ export function createExcelModule(ctx: AppContext): ModuleDefinition {
               notes: r.notes,
               existing_status: null,
               next_status: nextStatus,
+              has_custom_message: false,
               rendered_message: renderedMessage,
+              effective_message: renderedMessage,
             });
           } else if (existing.status === 'sent' || existing.status === 'sending') {
             skippedSentCount += 1;
@@ -358,7 +389,9 @@ export function createExcelModule(ctx: AppContext): ModuleDefinition {
               notes: r.notes,
               existing_status: existing.status,
               next_status: existing.status,
+              has_custom_message: hasCustomMessage,
               rendered_message: renderedMessage,
+              effective_message: effectiveMessage,
             });
           } else {
             updateCount += 1;
@@ -376,7 +409,9 @@ export function createExcelModule(ctx: AppContext): ModuleDefinition {
               notes: r.notes,
               existing_status: existing.status,
               next_status: existing.status,
+              has_custom_message: hasCustomMessage,
               rendered_message: renderedMessage,
+              effective_message: effectiveMessage,
             });
           }
         }
@@ -464,8 +499,7 @@ export function createExcelModule(ctx: AppContext): ModuleDefinition {
            WHERE id = ? AND status NOT IN ('sent', 'sending')`,
         );
 
-        ctx.db.exec('BEGIN IMMEDIATE');
-        try {
+        runInTransaction(ctx.db, () => {
           for (const r of parsed.parsedRows) {
             const scheduledSendAt = addMinutes(
               vietnamLocalToDate(r.lesson_date, r.end_time),
@@ -535,11 +569,7 @@ export function createExcelModule(ctx: AppContext): ModuleDefinition {
               touchedLessonIds.push(existing.id);
             }
           }
-          ctx.db.exec('COMMIT');
-        } catch (err) {
-          ctx.db.exec('ROLLBACK');
-          throw err;
-        }
+        });
 
         const lessons: Lesson[] =
           touchedLessonIds.length > 0

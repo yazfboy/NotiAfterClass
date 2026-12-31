@@ -1,6 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.js';
+import { ErrorBoundary } from './core/ErrorBoundary.js';
 import './core/styles.css';
 
 const rootEl = document.getElementById('root');
@@ -10,6 +11,8 @@ if (!rootEl) {
 
 createRoot(rootEl).render(
   <StrictMode>
-    <App />
+    <ErrorBoundary asPageHeading fallbackTitle="Ứng dụng gặp sự cố ngoài ý muốn">
+      <App />
+    </ErrorBoundary>
   </StrictMode>,
 );

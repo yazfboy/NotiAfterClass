@@ -40,6 +40,19 @@ export function createErrorHandler(logger: { error: (msg: string, meta?: Record<
     }
 
     if (
+      typeof err === 'object' &&
+      err !== null &&
+      ((err as { type?: string }).type === 'entity.too.large' ||
+        (err as { status?: number }).status === 413)
+    ) {
+      res.status(413).json({
+        error: 'Dữ liệu gửi lên vượt quá giới hạn dung lượng cho phép.',
+        code: 'PAYLOAD_TOO_LARGE',
+      });
+      return;
+    }
+
+    if (
       err instanceof SyntaxError &&
       'status' in err &&
       (err as { status?: number }).status === 400

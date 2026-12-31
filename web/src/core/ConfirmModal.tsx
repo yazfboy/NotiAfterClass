@@ -1,4 +1,5 @@
-import { useEffect, type ReactNode } from 'react';
+import { useId, type ReactNode } from 'react';
+import { useModalFocus } from './useModalFocus.js';
 
 export interface ConfirmModalProps {
   open: boolean;
@@ -29,16 +30,12 @@ export function ConfirmModal({
   onConfirm,
   onCancel,
 }: ConfirmModalProps) {
-  useEffect(() => {
-    if (!open) return;
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape' && !busy) {
-        onCancel();
-      }
-    }
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, busy, onCancel]);
+  const titleId = useId();
+  const dialogRef = useModalFocus<HTMLDivElement>(open, {
+    onEscape: () => {
+      if (!busy) onCancel();
+    },
+  });
 
   if (!open) return null;
 
@@ -47,15 +44,20 @@ export function ConfirmModal({
       className="modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-labelledby="confirm-modal-title"
+      aria-labelledby={titleId}
       data-testid="confirm-modal"
       onClick={() => {
         if (!busy) onCancel();
       }}
     >
-      <div className="modal-card modal-card-sm" onClick={(e) => e.stopPropagation()}>
+      <div
+        ref={dialogRef}
+        className="modal-card modal-card-sm"
+        tabIndex={-1}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="modal-header">
-          <h3 id="confirm-modal-title" className="modal-title">
+          <h3 id={titleId} className="modal-title">
             {title}
           </h3>
           <button

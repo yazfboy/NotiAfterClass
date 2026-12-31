@@ -384,8 +384,11 @@ export function QueueFeature({ initialStatus = 'all' }: QueueFeatureProps) {
     try {
       const res = await lessonsApi.reopenDryRun(lesson.id);
       replaceLesson(res.lesson);
+      const isPendingApproval = res.lesson.status === 'pending_approval';
       setSuccess(
-        `Đã mở lại buổi học lớp "${res.lesson.class_name ?? lesson.class_id}" (${res.lesson.lesson_date}) về Chờ gửi. Hãy chắc chắn đã bật "Gửi Zalo thật" trước khi gửi.`,
+        isPendingApproval
+          ? `Đã mở lại buổi học lớp "${res.lesson.class_name ?? lesson.class_id}" (${res.lesson.lesson_date}) về Chờ duyệt để bạn kiểm tra trước khi gửi. Hãy chắc chắn đã bật "Gửi Zalo thật" trước khi duyệt gửi.`
+          : `Đã mở lại buổi học lớp "${res.lesson.class_name ?? lesson.class_id}" (${res.lesson.lesson_date}) về Chờ gửi. Hãy chắc chắn đã bật "Gửi Zalo thật" trước khi gửi.`,
       );
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Không thể mở lại buổi học.');
@@ -400,14 +403,15 @@ export function QueueFeature({ initialStatus = 'all' }: QueueFeatureProps) {
   );
 
   const statusCounts = useMemo(() => {
-    const counts: Record<string, number> = { all: lessons.length };
+    const counts: Record<string, number> = { all: 0, attention: 0 };
     for (const s of LESSON_STATUSES) counts[s] = 0;
     for (const l of lessons) {
       if (classFilter !== 'all' && String(l.class_id) !== classFilter) continue;
+      counts.all += 1;
       counts[l.status] = (counts[l.status] ?? 0) + 1;
-    }
-    if (classFilter !== 'all') {
-      counts.all = lessons.filter((l) => String(l.class_id) === classFilter).length;
+      if (l.status === 'overdue' || l.status === 'failed') {
+        counts.attention += 1;
+      }
     }
     return counts;
   }, [lessons, classFilter]);
@@ -415,6 +419,9 @@ export function QueueFeature({ initialStatus = 'all' }: QueueFeatureProps) {
   const filteredLessons = useMemo(() => {
     return lessons.filter((l) => {
       if (classFilter !== 'all' && String(l.class_id) !== classFilter) return false;
+      if (statusFilter === 'attention') {
+        return l.status === 'overdue' || l.status === 'failed';
+      }
       if (statusFilter !== 'all' && l.status !== statusFilter) return false;
       return true;
     });
@@ -424,7 +431,7 @@ export function QueueFeature({ initialStatus = 'all' }: QueueFeatureProps) {
     <section>
       <div className="page-header">
         <div>
-          <h2 className="page-title">Hàng đợi thông báo</h2>
+          <h1 className="page-title">Hàng đợi thông báo</h1>
           <p className="page-desc">
             Xem, sửa, hoãn, gửi ngay hoặc dọn gọn các buổi học đã xong.
           </p>
@@ -499,11 +506,12 @@ export function QueueFeature({ initialStatus = 'all' }: QueueFeatureProps) {
         </div>
       )}
 
-      <div className="filter-pills" role="tablist" aria-label="Lọc nhanh trạng thái">
+      <div className="filter-pills" role="group" aria-label="Lọc nhanh trạng thái">
         {[
           { key: 'all', label: `Tất cả (${statusCounts.all ?? 0})` },
           { key: 'scheduled', label: `Chờ gửi (${statusCounts.scheduled ?? 0})` },
           { key: 'pending_approval', label: `Chờ duyệt (${statusCounts.pending_approval ?? 0})` },
+          { key: 'attention', label: `Cần xem (${statusCounts.attention ?? 0})` },
           { key: 'sent', label: `Đã gửi (${statusCounts.sent ?? 0})` },
           { key: 'overdue', label: `Quá hạn (${statusCounts.overdue ?? 0})` },
           { key: 'failed', label: `Gửi lỗi (${statusCounts.failed ?? 0})` },
@@ -514,6 +522,7 @@ export function QueueFeature({ initialStatus = 'all' }: QueueFeatureProps) {
             key={pill.key}
             type="button"
             className={`filter-pill${statusFilter === pill.key ? ' active' : ''}`}
+            aria-pressed={statusFilter === pill.key}
             onClick={() => setStatusFilter(pill.key)}
           >
             {pill.label}
@@ -557,6 +566,7 @@ export function QueueFeature({ initialStatus = 'all' }: QueueFeatureProps) {
             onChange={(e) => setStatusFilter(e.target.value)}
           >
             <option value="all">Tất cả trạng thái ({statusCounts.all})</option>
+            <option value="attention">Quá hạn / Cần xem ({statusCounts.attention ?? 0})</option>
             {LESSON_STATUSES.map((st) => (
               <option key={st} value={st}>
                 {STATUS_META[st].label} ({statusCounts[st] ?? 0})
@@ -967,6 +977,7 @@ export function QueueFeature({ initialStatus = 'all' }: QueueFeatureProps) {
                   </form>
                 ) : (
                   <div
+                    className="queue-lesson-preview"
                     data-testid={`lesson-preview-${lesson.id}`}
                     style={{
                       whiteSpace: 'pre-wrap',

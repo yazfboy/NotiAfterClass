@@ -35,19 +35,76 @@ export function notifyUnauthorized(): void {
   }
 }
 
-export async function apiFetch<T>(url: string, init: RequestInit = {}): Promise<T> {
-  const headers = new Headers(init.headers);
-  const hasBody = init.body !== undefined && init.body !== null;
-  const isFormData = typeof FormData !== 'undefined' && init.body instanceof FormData;
+export interface ApiFetchInit extends RequestInit {
+  timeoutMs?: number;
+}
+
+const DEFAULT_TIMEOUT_MS = 30_000;
+const LONG_TIMEOUT_MS = 45_000;
+
+function resolveTimeoutMs(url: string, override?: number): number {
+  if (typeof override === 'number' && override > 0) {
+    return override;
+  }
+  const path = url.split('?')[0];
+  if (path.endsWith('/api/zalo/qr') || path.endsWith('/api/excel/upload')) {
+    return LONG_TIMEOUT_MS;
+  }
+  return DEFAULT_TIMEOUT_MS;
+}
+
+export async function apiFetch<T>(url: string, init: ApiFetchInit = {}): Promise<T> {
+  const { timeoutMs, signal: externalSignal, ...fetchInit } = init;
+  const headers = new Headers(fetchInit.headers);
+  const hasBody = fetchInit.body !== undefined && fetchInit.body !== null;
+  const isFormData = typeof FormData !== 'undefined' && fetchInit.body instanceof FormData;
   if (hasBody && !isFormData && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 
-  const res = await fetch(url, {
-    ...init,
-    headers,
-    credentials: 'include',
-  });
+  const effectiveTimeoutMs = resolveTimeoutMs(url, timeoutMs);
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, effectiveTimeoutMs);
+
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      window.clearTimeout(timer);
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      ...fetchInit,
+      headers,
+      credentials: 'include',
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (timedOut) {
+      const seconds = Math.round(effectiveTimeoutMs / 1000);
+      throw new ApiError(
+        408,
+        `Yêu cầu quá thời gian chờ (${seconds} giây). Vui lòng thử lại.`,
+        'TIMEOUT',
+      );
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
 
   if (res.status === 401) {
     const data = (await res.json().catch(() => ({}))) as Partial<ApiErrorResponse>;
@@ -103,9 +160,12 @@ export const classesApi = {
       },
     ),
   removeAll: () =>
-    apiFetch<{ ok: boolean; deletedClasses: number; deletedLessons: number }>('/api/classes', {
-      method: 'DELETE',
-    }),
+    apiFetch<{ ok: boolean; deletedClasses: number; deletedLessons: number }>(
+      '/api/classes?confirm=true',
+      {
+        method: 'DELETE',
+      },
+    ),
 };
 
 export const lessonsApi = {
