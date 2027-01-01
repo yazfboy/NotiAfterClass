@@ -35,9 +35,9 @@ export function LoginView({ onSuccess }: LoginViewProps) {
     <main className="login-shell">
       <section className="login-card" aria-labelledby="login-heading">
         <div className="login-header">
-          <div className="brand-mark" aria-hidden="true">NA</div>
+          <div className="brand-mark" aria-hidden="true" style={{ width: 46, height: 46, borderRadius: 14, fontSize: '1.1rem' }}>NA</div>
           <h1 id="login-heading" className="login-title">NotiAfterClass</h1>
-          <p className="login-sub">Đăng nhập quản trị để điều phối thông báo lớp học qua Zalo</p>
+          <p className="login-sub">Đăng nhập để quản lý lớp học và tự động gửi thông báo qua Zalo</p>
         </div>
 
         {error && (

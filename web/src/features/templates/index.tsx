@@ -6,6 +6,7 @@ import {
   renderLessonMessage,
 } from '../../../../shared/src/templateRenderer.js';
 import { ApiError, apiFetch, classesApi } from '../../core/api.js';
+import { IconZalo } from '../../core/Icons.js';
 
 interface TemplateItem extends MessageTemplate {
   class_name: string | null;
@@ -369,8 +370,7 @@ export function TemplatesFeature() {
               onChange={(e) => setBody(e.target.value)}
             />
             <span className="form-hint">
-              Hỗ trợ cả <code>{'{{bien}}'}</code> và <code>{'{bien}'}</code>. Dùng{' '}
-              <code>{'{{#if homework}}...{{/if}}'}</code> để ẩn đoạn khi trống.
+              Bấm vào các nút phía trên để chèn nhanh thông tin tự động (tên lớp, ngày học, nội dung, bài tập, lời dặn).
             </span>
           </div>
 
@@ -409,31 +409,32 @@ export function TemplatesFeature() {
               marginBottom: 12,
             }}
           >
-            <h3 style={{ margin: 0, fontSize: '1.05rem' }}>Xem trước trực tiếp (Live Preview)</h3>
+            <h3 style={{ margin: 0, fontSize: '1.05rem' }}>Xem trước tin nhắn trên Zalo</h3>
             <span className="badge badge-primary">
-              {previewLoading ? 'Đang cập nhật...' : 'Tức thời'}
+              {previewLoading ? 'Đang cập nhật...' : 'Tự động cập nhật'}
             </span>
           </div>
 
+          <div className="zalo-bubble-label">
+            <IconZalo width={14} height={14} />
+            Phụ huynh sẽ nhận được tin như sau
+          </div>
           <div
-            className="template-preview-box"
+            className="zalo-bubble-preview template-preview-box"
             data-testid="template-live-preview"
             style={{
-              whiteSpace: 'pre-wrap',
-              background: 'var(--surface-muted)',
-              border: '1px solid var(--border)',
-              borderRadius: 'var(--radius-sm)',
-              padding: '14px',
               minHeight: 140,
-              fontSize: '0.94rem',
-              lineHeight: 1.55,
-              marginBottom: 14,
+              marginBottom: 16,
             }}
           >
             {previewText || '(Trống)'}
           </div>
 
-          <div className="form-grid" style={{ gap: 10 }}>
+          <div className="template-sample-panel">
+            <p style={{ margin: '0 0 10px', fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-muted)' }}>
+              Dữ liệu dùng thử để xem trước (không lưu vào lịch học)
+            </p>
+            <div className="form-grid" style={{ gap: 10 }}>
             <div className="form-field">
               <label htmlFor="pv-class">Lớp thử</label>
               <input
@@ -514,6 +515,7 @@ export function TemplatesFeature() {
                 onChange={(e) => setSampleNotes(e.target.value)}
               />
             )}
+          </div>
           </div>
         </div>
       </div>

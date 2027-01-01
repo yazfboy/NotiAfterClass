@@ -53,8 +53,8 @@ const STATE_META: Record<ZaloConnectionState, { label: string; className: string
 };
 
 const MODE_LABELS: Record<ZaloMode, string> = {
-  fake: 'Fake Zalo Web (Local)',
-  'dry-run': 'Dry-Run (Mô phỏng)',
+  fake: 'Zalo thử nghiệm (Local)',
+  'dry-run': 'Chạy thử (không gửi thật)',
   real: 'Zalo Web thật',
 };
 
@@ -470,42 +470,11 @@ export function ZaloFeature({ onModeChange }: ZaloFeatureProps) {
 
   return (
     <div className="zalo-page">
-      <style>{`
-        .zalo-page { display: flex; flex-direction: column; gap: 20px; }
-        .zalo-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
-        .zalo-status-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 10px; }
-        .zalo-meta { display: flex; flex-wrap: wrap; gap: 14px; font-size: 0.85rem; color: var(--text-muted); margin-top: 8px; }
-        .zalo-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
-        .zalo-fake-bar { margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--border); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-        .zalo-fake-label { font-size: 0.82rem; font-weight: 600; color: var(--text-muted); margin-right: 4px; }
-        .zalo-qr-wrap { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 16px; background: var(--surface-muted); border: 1px solid var(--border); border-radius: var(--radius-sm); text-align: center; }
-        .zalo-qr-img { width: 220px; height: 220px; object-fit: contain; background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 8px; }
-        .zalo-badge-danger { background: var(--danger-soft); color: var(--danger); }
-        .zalo-filter-bar { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) auto; gap: 10px; align-items: end; margin-bottom: 16px; }
-        .zalo-msg-preview { max-width: 280px; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; font-size: 0.84rem; color: var(--text); }
-        .zalo-badges-col { display: flex; flex-wrap: wrap; gap: 4px; }
-        .zalo-input-group { display: flex; gap: 8px; }
-        .zalo-input-group .input { flex: 1; min-width: 0; }
-        .zalo-modal-backdrop { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.55); display: flex; align-items: center; justify-content: center; padding: 20px; z-index: 60; }
-        .zalo-modal { width: 100%; max-width: 820px; max-height: 90vh; background: var(--surface); border-radius: var(--radius); box-shadow: var(--shadow-lg); display: flex; flex-direction: column; overflow: hidden; }
-        .zalo-modal-header { padding: 14px 18px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-        .zalo-modal-body { padding: 16px; overflow: auto; background: var(--surface-muted); text-align: center; }
-        .zalo-modal-body img { max-width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--border); background: #fff; }
-        @media (max-width: 900px) {
-          .zalo-grid { grid-template-columns: 1fr; }
-          .zalo-filter-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-        }
-        @media (max-width: 560px) {
-          .zalo-filter-bar { grid-template-columns: 1fr; }
-          .zalo-input-group { flex-direction: column; }
-        }
-      `}</style>
-
       <div className="page-header">
         <div>
           <h1 className="page-title">Kết nối Zalo &amp; Nhật ký gửi</h1>
           <p className="page-desc">
-            Quản lý phiên đăng nhập Zalo Web, quét mã QR từ xa, gửi thử nhóm Test và theo dõi toàn bộ nhật ký gửi.
+            Quét mã QR để đăng nhập Zalo, gửi thử vào nhóm Test trước khi bật tự động gửi.
           </p>
         </div>
       </div>
@@ -546,8 +515,23 @@ export function ZaloFeature({ onModeChange }: ZaloFeatureProps) {
               </span>
             )}
             <span className="badge badge-muted">
-              {hasProfile ? 'Đã có profile' : 'Chưa tạo profile'}
+              {hasProfile ? 'Đã lưu phiên đăng nhập' : 'Chưa đăng nhập lần nào'}
             </span>
+          </div>
+
+          <div className="zalo-guide-steps" aria-label="Hướng dẫn kết nối 3 bước">
+            <div className="zalo-guide-step">
+              <span className="zalo-guide-num">1</span>
+              <span>Bấm lấy mã QR</span>
+            </div>
+            <div className="zalo-guide-step">
+              <span className="zalo-guide-num">2</span>
+              <span>Quét bằng Zalo điện thoại</span>
+            </div>
+            <div className="zalo-guide-step">
+              <span className="zalo-guide-num">3</span>
+              <span>Gửi thử nhóm Test</span>
+            </div>
           </div>
 
           {status && status.mode !== 'fake' && (

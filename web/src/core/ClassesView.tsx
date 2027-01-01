@@ -5,6 +5,7 @@ import {
 } from '../../../shared/src/contracts.js';
 import { ApiError, classesApi } from './api.js';
 import { ConfirmModal } from './ConfirmModal.js';
+import { IconClasses, IconTrash } from './Icons.js';
 
 interface ClassFormState {
   name: string;
@@ -185,7 +186,7 @@ export function ClassesView() {
         <div>
           <h1 className="page-title">Quản lý lớp học &amp; nhóm Zalo</h1>
           <p className="page-desc">
-            Gắn mỗi lớp với đúng tên nhóm Zalo và giờ kết thúc mặc định.
+            Gắn mỗi lớp với đúng tên nhóm trên Zalo để hệ thống gửi thông báo chính xác.
           </p>
         </div>
         <div className="page-header-actions">
@@ -197,6 +198,7 @@ export function ClassesView() {
               disabled={deleting}
               onClick={() => setDeleteDialog({ type: 'all' })}
             >
+              <IconTrash width={15} height={15} />
               Xóa toàn bộ lớp
             </button>
           )}
@@ -247,7 +249,7 @@ export function ClassesView() {
                   onChange={(e) => setForm((f) => ({ ...f, zalo_group_name: e.target.value }))}
                   required
                 />
-                <span className="form-hint">Hệ thống khớp tuyệt đối tên nhóm này trước khi gửi.</span>
+                <span className="form-hint">Gõ giống hệt tên nhóm trên Zalo để tránh gửi nhầm.</span>
               </div>
 
               <div className="form-field">
@@ -315,7 +317,12 @@ export function ClassesView() {
           <div className="empty-state">Đang tải danh sách lớp học...</div>
         ) : classes.length === 0 ? (
           <div className="empty-state">
-            Chưa có lớp học nào. Nhấn <strong>&ldquo;Thêm lớp học&rdquo;</strong> để khai báo lớp đầu tiên.
+            <div style={{ display: 'inline-flex', width: 44, height: 44, borderRadius: 12, background: 'var(--primary-soft)', color: 'var(--primary)', alignItems: 'center', justifyContent: 'center', marginBottom: 10 }}>
+              <IconClasses width={22} height={22} />
+            </div>
+            <div>
+              Chưa có lớp học nào. Bấm <strong>&ldquo;+ Thêm lớp học&rdquo;</strong> để bắt đầu.
+            </div>
           </div>
         ) : (
           <div className="table-wrap">

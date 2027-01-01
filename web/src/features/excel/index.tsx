@@ -6,6 +6,7 @@ import type {
   LessonStatus,
 } from '../../../../shared/src/contracts.js';
 import { ApiError } from '../../core/api.js';
+import { IconDownload, IconUpload } from '../../core/Icons.js';
 import {
   excelApi,
   type ExcelInspectResponse,
@@ -517,6 +518,7 @@ export function ExcelFeature() {
           onClick={() => void handleDownloadTemplate()}
           disabled={downloadingTemplate}
         >
+          <IconDownload width={16} height={16} />
           {downloadingTemplate ? 'Đang tải...' : 'Tải file Excel mẫu (.xlsx)'}
         </button>
       </div>
@@ -536,9 +538,14 @@ export function ExcelFeature() {
       <form onSubmit={handleUpload}>
         {/* Step 1: File & sheet mode */}
         <div className="card mb-16">
-          <h3 style={{ margin: '0 0 12px', fontSize: '1.02rem' }}>1. Chọn file và chế độ đọc</h3>
-          <div className="form-field" style={{ marginBottom: 14 }}>
-            <label htmlFor="excel-file-input">Chọn file Excel (.xlsx) *</label>
+          <h3 style={{ margin: '0 0 12px', fontSize: '1.05rem' }}>1. Chọn file Excel (.xlsx)</h3>
+          <div className="excel-upload-box" style={{ marginBottom: 16 }}>
+            <div className="excel-upload-box-head">
+              <IconUpload width={18} height={18} />
+              <label htmlFor="excel-file-input" style={{ fontWeight: 600, fontSize: '0.92rem', cursor: 'pointer' }}>
+                Chọn file buổi học (.xlsx) từ máy tính
+              </label>
+            </div>
             <input
               id="excel-file-input"
               data-testid="excel-file-input"
@@ -550,7 +557,7 @@ export function ExcelFeature() {
             <span className="form-hint">
               {selectedFile
                 ? `Đã chọn: ${selectedFile.name} (${Math.max(1, Math.round(selectedFile.size / 1024))} KB)${inspecting ? ' — đang đọc cấu trúc...' : ''}`
-                : 'Chưa chọn file nào. Chỉ chấp nhận định dạng .xlsx.'}
+                : 'Chỉ nhận file Excel đuôi .xlsx. Nếu dùng file mẫu chuẩn thì không cần chỉnh cột ở mục 2.'}
             </span>
           </div>
 
@@ -656,15 +663,15 @@ export function ExcelFeature() {
           )}
         </div>
 
-        {/* Step 2: Preset & flexible column mapping */}
-        <div className="card mb-16">
-          <h3 style={{ margin: '0 0 6px', fontSize: '1.02rem' }}>2. Tùy chọn: Preset và ánh xạ tên cột</h3>
-          <p style={{ margin: '0 0 12px', fontSize: '0.84rem', color: 'var(--text-muted)' }}>
+        {/* Step 2: Preset & flexible column mapping (calm soft card) */}
+        <div className="card-soft mb-16">
+          <h3 style={{ margin: '0 0 4px', fontSize: '1.02rem' }}>2. Tùy chỉnh cột &amp; mẫu đã lưu (tùy chọn)</h3>
+          <p style={{ margin: '0 0 14px', fontSize: '0.84rem', color: 'var(--text-muted)' }}>
             Nếu dùng file Excel mẫu chuẩn, bạn có thể bấm thẳng <strong>Nhập file Excel</strong> bên dưới mà không cần chỉnh gì.
           </p>
           <div className="form-grid" style={{ marginBottom: 14 }}>
             <div className="form-field">
-              <label htmlFor="excel-preset-select">Áp dụng preset đã lưu</label>
+              <label htmlFor="excel-preset-select">Dùng lại mẫu cột đã lưu</label>
               <div style={{ display: 'flex', gap: 8 }}>
                 <select
                   id="excel-preset-select"

@@ -6,6 +6,16 @@ import { ConfirmModal } from './core/ConfirmModal.js';
 import { DataManagerModal } from './core/DataManagerModal.js';
 import { isDesktopEnvironment } from './core/desktopBridge.js';
 import { ErrorBoundary } from './core/ErrorBoundary.js';
+import {
+  IconAlert,
+  IconClasses,
+  IconExcel,
+  IconHome,
+  IconQueue,
+  IconSliders,
+  IconTemplate,
+  IconZalo,
+} from './core/Icons.js';
 import { LoginView } from './core/LoginView.js';
 import { ExcelFeature } from './features/excel/index.js';
 import { QueueFeature } from './features/queue/index.js';
@@ -15,13 +25,13 @@ import { ZaloFeature } from './features/zalo/index.js';
 
 type TabKey = 'today' | 'queue' | 'excel' | 'classes' | 'templates' | 'zalo';
 
-const NAV_ITEMS: { key: TabKey; label: string }[] = [
-  { key: 'today', label: 'Hôm nay' },
-  { key: 'queue', label: 'Hàng đợi' },
-  { key: 'excel', label: 'Nhập Excel' },
-  { key: 'classes', label: 'Lớp học' },
-  { key: 'templates', label: 'Template' },
-  { key: 'zalo', label: 'Kết nối Zalo & Nhật ký' },
+const NAV_ITEMS: { key: TabKey; label: string; icon: typeof IconHome }[] = [
+  { key: 'today', label: 'Hôm nay', icon: IconHome },
+  { key: 'queue', label: 'Hàng đợi', icon: IconQueue },
+  { key: 'excel', label: 'Nhập Excel', icon: IconExcel },
+  { key: 'classes', label: 'Lớp học', icon: IconClasses },
+  { key: 'templates', label: 'Template', icon: IconTemplate },
+  { key: 'zalo', label: 'Kết nối Zalo & Nhật ký', icon: IconZalo },
 ];
 
 export function App() {
@@ -164,6 +174,7 @@ export function App() {
               data-testid="open-data-manager-btn"
               onClick={() => setDataManagerOpen(true)}
             >
+              <IconSliders width={15} height={15} />
               Dọn dẹp / Reset
             </button>
             {desktopMode ? (
@@ -180,26 +191,33 @@ export function App() {
         </div>
 
         <nav className="app-nav" aria-label="Điều hướng chính">
-          {NAV_ITEMS.map((item) => (
-            <button
-              key={item.key}
-              type="button"
-              className={`nav-tab${activeTab === item.key ? ' active' : ''}`}
-              aria-current={activeTab === item.key ? 'page' : undefined}
-              onClick={() => handleNavigate(item.key)}
-            >
-              {item.label}
-            </button>
-          ))}
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                className={`nav-tab${activeTab === item.key ? ' active' : ''}`}
+                aria-current={activeTab === item.key ? 'page' : undefined}
+                onClick={() => handleNavigate(item.key)}
+              >
+                <Icon width={16} height={16} />
+                {item.label}
+              </button>
+            );
+          })}
         </nav>
       </header>
 
       <main className="app-main">
         {zaloMode === 'dry-run' && (
           <div className="dry-run-banner" role="status" data-testid="dry-run-warning-banner">
-            <span className="dry-run-banner-text">
-              ⚠️ Đang ở chế độ <strong>CHẠY THỬ (Dry-run)</strong>: lịch đến giờ sẽ chỉ mô phỏng,{' '}
-              <strong>KHÔNG gửi tin vào Zalo thật</strong>.
+            <span className="dry-run-banner-text" style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+              <IconAlert width={18} height={18} />
+              <span>
+                Đang ở chế độ <strong>Chạy thử</strong> — Lịch đến giờ sẽ chỉ mô phỏng,{' '}
+                <strong>chưa gửi vào Zalo thật</strong>.
+              </span>
             </span>
             <button
               type="button"

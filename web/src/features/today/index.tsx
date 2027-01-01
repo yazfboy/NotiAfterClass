@@ -10,6 +10,21 @@ import {
 import { ApiError, apiFetch, classesApi, lessonsApi } from '../../core/api.js';
 import { ConfirmModal } from '../../core/ConfirmModal.js';
 import { getDesktopBridge } from '../../core/desktopBridge.js';
+import {
+  IconAlert,
+  IconCheck,
+  IconClock,
+  IconCopy,
+  IconDownload,
+  IconFolder,
+  IconQr,
+  IconRefresh,
+  IconSend,
+  IconShield,
+  IconTrash,
+  IconUpload,
+  IconZalo,
+} from '../../core/Icons.js';
 import { excelApi, type ExcelUploadResponse } from '../excel/api.js';
 
 type NavTab = 'today' | 'queue' | 'excel' | 'classes' | 'templates' | 'zalo';
@@ -454,7 +469,7 @@ export function TodayFeature({
         <div>
           <h1 className="page-title">Tổng quan hôm nay</h1>
           <p className="page-desc">
-            Kéo-thả file Excel, kiểm tra lịch gửi và bật/tắt chế độ gửi Zalo thật ngay tại đây.
+            Nạp file Excel, kiểm tra lịch gửi và quản lý thông báo Zalo một cách gọn gàng.
           </p>
         </div>
         <div className="today-header-actions">
@@ -464,6 +479,7 @@ export function TodayFeature({
             disabled={ticking}
             onClick={() => void handleTickNow()}
           >
+            <IconRefresh width={15} height={15} />
             {ticking ? 'Đang kiểm tra...' : 'Kiểm tra lịch ngay'}
           </button>
           <button
@@ -471,6 +487,7 @@ export function TodayFeature({
             className="btn btn-primary btn-sm"
             onClick={() => onNavigate('zalo')}
           >
+            <IconQr width={15} height={15} />
             Quét QR / Kết nối Zalo
           </button>
         </div>
@@ -485,52 +502,22 @@ export function TodayFeature({
         </div>
       )}
 
-      {/* Status + 1-click mode toggle */}
-      <section className="card today-status-card" data-testid="today-status-card">
-        <div className="today-status-left">
-          <span className={badge.className} data-testid="today-zalo-badge">{badge.label}</span>
-          {zaloStatus?.browserLabel && (
-            <span className="today-meta-text">Trình duyệt: <strong>{zaloStatus.browserLabel}</strong></span>
-          )}
-          {appVersion && (
-            <span className="today-meta-text">Phiên bản: v{appVersion}</span>
-          )}
-        </div>
-
-        <div className="today-mode-switch" role="group" aria-label="Chế độ gửi Zalo">
-          <button
-            type="button"
-            className={`today-mode-btn${zaloStatus?.mode !== 'real' ? ' active-safe' : ''}`}
-            disabled={switchingMode || zaloStatus?.mode === 'dry-run'}
-            onClick={() => void handleSwitchMode('dry-run')}
-          >
-            Chạy thử an toàn
-          </button>
-          <button
-            type="button"
-            className={`today-mode-btn${zaloStatus?.mode === 'real' ? ' active-real' : ''}`}
-            disabled={switchingMode || zaloStatus?.mode === 'real'}
-            onClick={() => void handleSwitchMode('real')}
-          >
-            Gửi Zalo thật
-          </button>
-        </div>
-      </section>
-
       {/* First-run 3-step onboarding */}
       {!loading && classes.length === 0 && (
         <section className="card today-onboarding">
-          <h3 style={{ margin: '0 0 10px', fontSize: '1.02rem' }}>Bắt đầu nhanh trong 3 bước</h3>
+          <h2 style={{ margin: '0 0 12px', fontSize: '1.05rem', fontWeight: 700 }}>
+            Bắt đầu nhanh trong 3 bước đơn giản
+          </h2>
           <div className="today-steps-grid">
             <button type="button" className="today-step-card" onClick={() => onNavigate('classes')}>
               <span className="today-step-num">1</span>
               <strong>Thêm lớp học &amp; tên nhóm Zalo</strong>
-              <span>Nhập chính xác tên nhóm Zalo của từng lớp để tránh gửi nhầm.</span>
+              <span>Nhập giống hệt tên nhóm trên Zalo để gửi đúng lớp.</span>
             </button>
             <button type="button" className="today-step-card" onClick={() => void handlePickExcel()}>
               <span className="today-step-num">2</span>
               <strong>Nạp file Excel buổi học</strong>
-              <span>Tải file mẫu chuẩn hoặc kéo-thả file .xlsx đang dùng hàng ngày.</span>
+              <span>Tải file mẫu chuẩn hoặc kéo-thả file .xlsx đang dùng.</span>
             </button>
             <button type="button" className="today-step-card" onClick={() => onNavigate('zalo')}>
               <span className="today-step-num">3</span>
@@ -541,309 +528,382 @@ export function TodayFeature({
         </section>
       )}
 
-      {/* Summary counters (clickable shortcuts into filtered Queue) */}
-      <section className="today-stats-grid" aria-label="Thống kê nhanh">
-        <button
-          type="button"
-          className="card today-stat today-stat-btn"
-          onClick={() => onNavigate('queue', { status: 'scheduled' })}
-        >
-          <span className="today-stat-label">Chờ gửi tự động</span>
-          <strong className="today-stat-value" style={{ color: 'var(--primary)' }}>{counts.scheduled}</strong>
-        </button>
-        <button
-          type="button"
-          className="card today-stat today-stat-btn"
-          onClick={() => onNavigate('queue', { status: 'pending_approval' })}
-        >
-          <span className="today-stat-label">Chờ bạn duyệt</span>
-          <strong className="today-stat-value" style={{ color: 'var(--warning)' }}>{counts.pendingApproval}</strong>
-        </button>
-        <button
-          type="button"
-          className="card today-stat today-stat-btn"
-          onClick={() => onNavigate('queue', { status: 'sent' })}
-        >
-          <span className="today-stat-label">Đã gửi thành công</span>
-          <strong className="today-stat-value" style={{ color: 'var(--success)' }}>{counts.sent}</strong>
-        </button>
-        <button
-          type="button"
-          className="card today-stat today-stat-btn"
-          onClick={() => onNavigate('queue', { status: 'attention' })}
-        >
-          <span className="today-stat-label">Quá hạn / Cần xem</span>
-          <strong className="today-stat-value" style={{ color: counts.attention > 0 ? 'var(--danger)' : 'var(--text-muted)' }}>
-            {counts.attention}
-          </strong>
-        </button>
-      </section>
-
-      {/* Drag-and-drop 1-click Excel import */}
-      <section
-        className={`card today-dropzone${dragging ? ' dragging' : ''}`}
-        onDragOver={(e) => {
-          e.preventDefault();
-          setDragging(true);
-        }}
-        onDragLeave={() => setDragging(false)}
-        onDrop={(e) => {
-          e.preventDefault();
-          setDragging(false);
-          const dropped = e.dataTransfer.files?.[0];
-          if (dropped) {
-            void uploadExcelFile(dropped);
-          }
-        }}
-      >
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".xlsx"
-          style={{ display: 'none' }}
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            e.target.value = '';
-            if (f) void uploadExcelFile(f);
-          }}
-        />
-        <div className="today-dropzone-content">
-          <div>
-            <h3 style={{ margin: '0 0 4px', fontSize: '1.02rem' }}>Nạp nhanh file Excel (.xlsx)</h3>
-            <p style={{ margin: 0, fontSize: '0.88rem', color: 'var(--text-muted)' }}>
-              Kéo-thả file .xlsx vào khung này hoặc bấm nút chọn file. Cần map cột tùy chỉnh? Mở tab{' '}
-              <button type="button" className="today-link-btn" onClick={() => onNavigate('excel')}>
-                Nhập Excel
+      {/* Calm 2-column layout */}
+      <div className="today-layout">
+        <div className="today-col-main">
+          {/* Drag-and-drop 1-click Excel import */}
+          <section
+            className={`card today-dropzone${dragging ? ' dragging' : ''}`}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragging(true);
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragging(false);
+              const dropped = e.dataTransfer.files?.[0];
+              if (dropped) {
+                void uploadExcelFile(dropped);
+              }
+            }}
+          >
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".xlsx"
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = '';
+                if (f) void uploadExcelFile(f);
+              }}
+            />
+            <div className="today-dropzone-head" style={{ marginBottom: 14 }}>
+              <div className="today-dropzone-icon">
+                <IconUpload width={22} height={22} />
+              </div>
+              <div>
+                <h2 style={{ margin: '0 0 4px', fontSize: '1.05rem', fontWeight: 700 }}>
+                  Nạp nhanh file Excel (.xlsx)
+                </h2>
+                <p style={{ margin: 0, fontSize: '0.88rem', color: 'var(--text-muted)' }}>
+                  Kéo-thả file vào khung này hoặc bấm chọn file. Cần chọn cột riêng? Mở mục{' '}
+                  <button type="button" className="today-link-btn" onClick={() => onNavigate('excel')}>
+                    Nhập Excel
+                  </button>
+                  .
+                </p>
+              </div>
+            </div>
+            <div className="today-dropzone-actions">
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={uploading}
+                onClick={() => void handlePickExcel()}
+              >
+                <IconUpload width={16} height={16} />
+                {uploading ? 'Đang đọc file...' : 'Chọn file Excel (.xlsx)'}
               </button>
-              .
-            </p>
-          </div>
-          <div className="today-dropzone-actions">
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={uploading}
-              onClick={() => void handlePickExcel()}
-            >
-              {uploading ? 'Đang đọc file...' : 'Chọn file Excel (.xlsx)'}
-            </button>
-            {desktop && lastExcelPath && (
+              {desktop && lastExcelPath && (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={uploading}
+                  title={lastExcelPath}
+                  onClick={() => void handleReloadLastExcel()}
+                >
+                  Đọc lại: {lastExcelName || 'file gần nhất'}
+                </button>
+              )}
               <button
                 type="button"
                 className="btn btn-secondary"
-                disabled={uploading}
-                title={lastExcelPath}
-                onClick={() => void handleReloadLastExcel()}
+                onClick={() => void excelApi.downloadTemplate()}
               >
-                Đọc lại: {lastExcelName || 'file gần nhất'}
+                <IconDownload width={15} height={15} />
+                Tải file mẫu
               </button>
+            </div>
+            {lastUpload && (
+              <div className="today-upload-summary" role="status" data-testid="today-upload-summary">
+                Kết quả gần nhất: <strong>+{lastUpload.inserted}</strong> mới · <strong>{lastUpload.updated}</strong> cập nhật ·{' '}
+                <strong>{lastUpload.skippedSent}</strong> bỏ qua (đã gửi) ·{' '}
+                <strong style={{ color: lastUpload.errors.length > 0 ? 'var(--danger)' : 'inherit' }}>
+                  {lastUpload.errors.length}
+                </strong>{' '}
+                lỗi.
+              </div>
             )}
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={() => void excelApi.downloadTemplate()}
-            >
-              Tải file mẫu
-            </button>
-          </div>
-        </div>
-        {lastUpload && (
-          <div className="today-upload-summary" role="status" data-testid="today-upload-summary">
-            Kết quả gần nhất: <strong>+{lastUpload.inserted}</strong> mới · <strong>{lastUpload.updated}</strong> cập nhật ·{' '}
-            <strong>{lastUpload.skippedSent}</strong> bỏ qua (đã gửi) ·{' '}
-            <strong style={{ color: lastUpload.errors.length > 0 ? 'var(--danger)' : 'inherit' }}>
-              {lastUpload.errors.length}
-            </strong>{' '}
-            lỗi.
-          </div>
-        )}
-      </section>
+          </section>
 
-      {/* Actionable lessons */}
-      <section className="card">
-        <div className="today-section-head">
-          <h3 style={{ margin: 0, fontSize: '1.02rem' }}>Lịch gửi &amp; việc cần xử lý</h3>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => onNavigate('queue')}>
-            Xem toàn bộ Hàng đợi →
-          </button>
-        </div>
+          {/* Actionable lessons */}
+          <section className="card">
+            <div className="today-section-head">
+              <h2 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700 }}>Việc cần xử lý hôm nay</h2>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => onNavigate('queue')}>
+                Xem tất cả →
+              </button>
+            </div>
 
-        {loading ? (
-          <p className="empty-state">Đang tải dữ liệu...</p>
-        ) : actionItems.length === 0 ? (
-          <p className="empty-state">Hiện không có buổi học nào đang chờ gửi. Mọi thứ đã gọn gàng!</p>
-        ) : (
-          <div className="today-lesson-list">
-            {actionItems.map((lesson) => {
-              const busy = busyLessonId === lesson.id;
-              const isCustomMessage = Boolean(lesson.custom_message?.trim());
-              const displayMessage = lesson.custom_message?.trim() || lesson.rendered_message;
-              return (
-                <article key={lesson.id} className="today-lesson-item">
-                  <div className="today-lesson-top">
-                    <div className="today-lesson-meta">
-                      <strong>Lớp {lesson.class_name ?? lesson.class_id}</strong>
-                      <span className="today-meta-text">→ {lesson.zalo_group_name}</span>
-                      <span className="today-meta-text">• Hẹn gửi: {formatVnShort(lesson.scheduled_send_at)}</span>
-                    </div>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-                      {isCustomMessage && (
-                        <span
-                          className="badge badge-primary"
-                          title="Tin nhắn đã được chỉnh sửa thủ công"
+            {loading ? (
+              <p className="empty-state">Đang tải dữ liệu...</p>
+            ) : actionItems.length === 0 ? (
+              <p className="empty-state">Hiện không có buổi học nào đang chờ gửi. Mọi thứ đã gọn gàng!</p>
+            ) : (
+              <div className="today-lesson-list">
+                {actionItems.map((lesson) => {
+                  const busy = busyLessonId === lesson.id;
+                  const isCustomMessage = Boolean(lesson.custom_message?.trim());
+                  const displayMessage = lesson.custom_message?.trim() || lesson.rendered_message;
+                  return (
+                    <article key={lesson.id} className="today-lesson-item" style={{ background: 'var(--surface)' }}>
+                      <div className="today-lesson-top">
+                        <div className="today-lesson-meta">
+                          <strong>Lớp {lesson.class_name ?? lesson.class_id}</strong>
+                          <span className="today-meta-text">→ {lesson.zalo_group_name}</span>
+                          <span className="today-meta-text">• Hẹn gửi: {formatVnShort(lesson.scheduled_send_at)}</span>
+                        </div>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                          {isCustomMessage && (
+                            <span className="badge badge-primary" title="Tin nhắn đã được chỉnh sửa thủ công">
+                              Đã sửa tay
+                            </span>
+                          )}
+                          <span
+                            className={`badge ${
+                              lesson.status === 'pending_approval'
+                                ? 'badge-warning'
+                                : lesson.status === 'overdue' || lesson.status === 'failed'
+                                  ? 'today-badge-danger'
+                                  : 'badge-primary'
+                            }`}
+                          >
+                            {lesson.status === 'pending_approval'
+                              ? 'Chờ duyệt'
+                              : lesson.status === 'overdue'
+                                ? 'Quá hạn'
+                                : lesson.status === 'failed'
+                                  ? 'Gửi lỗi'
+                                  : lesson.status === 'sending'
+                                    ? 'Đang gửi...'
+                                    : 'Chờ gửi'}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="today-lesson-preview zalo-bubble-preview">{displayMessage}</div>
+                      <div className="today-lesson-actions">
+                        {lesson.status === 'pending_approval' && (
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            disabled={busy}
+                            onClick={() => void handleLessonAction(lesson, 'approve')}
+                          >
+                            <IconSend width={14} height={14} />
+                            Duyệt &amp; Gửi ngay
+                          </button>
+                        )}
+                        {lesson.status === 'scheduled' && (
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            disabled={busy}
+                            onClick={() => void handleLessonAction(lesson, 'send')}
+                          >
+                            <IconSend width={14} height={14} />
+                            Gửi ngay
+                          </button>
+                        )}
+                        {(lesson.status === 'overdue' || lesson.status === 'failed') && (
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            disabled={busy}
+                            onClick={() => void handleLessonAction(lesson, 'retry')}
+                          >
+                            <IconRefresh width={14} height={14} />
+                            Gửi lại
+                          </button>
+                        )}
+                        {lesson.status !== 'sending' && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            disabled={busy}
+                            onClick={() => void handleLessonAction(lesson, 'postpone')}
+                          >
+                            Hoãn
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => void handleCopy(lesson)}
                         >
-                          Đã sửa tay
-                        </span>
-                      )}
-                      <span
-                        className={`badge ${
-                          lesson.status === 'pending_approval'
-                            ? 'badge-warning'
-                            : lesson.status === 'overdue' || lesson.status === 'failed'
-                              ? 'today-badge-danger'
-                              : 'badge-primary'
-                        }`}
-                      >
-                        {lesson.status === 'pending_approval'
-                          ? 'Chờ duyệt'
-                          : lesson.status === 'overdue'
-                            ? 'Quá hạn'
-                            : lesson.status === 'failed'
-                              ? 'Gửi lỗi'
-                              : lesson.status === 'sending'
-                                ? 'Đang gửi...'
-                                : 'Chờ gửi'}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="today-lesson-preview">{displayMessage}</div>
-                  <div className="today-lesson-actions">
-                    {lesson.status === 'pending_approval' && (
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-sm"
-                        disabled={busy}
-                        onClick={() => void handleLessonAction(lesson, 'approve')}
-                      >
-                        Duyệt &amp; Gửi ngay
-                      </button>
-                    )}
-                    {lesson.status === 'scheduled' && (
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-sm"
-                        disabled={busy}
-                        onClick={() => void handleLessonAction(lesson, 'send')}
-                      >
-                        Gửi ngay
-                      </button>
-                    )}
-                    {(lesson.status === 'overdue' || lesson.status === 'failed') && (
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-sm"
-                        disabled={busy}
-                        onClick={() => void handleLessonAction(lesson, 'retry')}
-                      >
-                        Gửi lại
-                      </button>
-                    )}
-                    {lesson.status !== 'sending' && (
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        disabled={busy}
-                        onClick={() => void handleLessonAction(lesson, 'postpone')}
-                      >
-                        Hoãn
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => void handleCopy(lesson)}
-                    >
-                      {copiedId === lesson.id ? 'Đã copy!' : 'Copy tin'}
-                    </button>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-        )}
-        {!loading && totalActionItems > 6 && (
-          <div className="today-more-hint" data-testid="today-more-actions-hint">
-            <span>
-              Hiển thị 6 / {totalActionItems} buổi cần xử lý.
-            </span>{' '}
-            <button
-              type="button"
-              className="today-link-btn"
-              onClick={() => onNavigate('queue')}
-            >
-              Xem tất cả trong Hàng đợi
-            </button>
-          </div>
-        )}
-      </section>
-
-      {/* Quick data cleanup controls */}
-      <section className="card today-cleanup-card" data-testid="today-cleanup-card">
-        <div>
-          <strong style={{ fontSize: '0.94rem' }}>Quản lý dữ liệu nhanh</strong>
-          <p style={{ margin: '2px 0 0', fontSize: '0.82rem', color: 'var(--text-muted)' }}>
-            Dọn lịch cũ hoặc đặt lại ứng dụng về trạng thái ban đầu (luôn hỏi xác nhận trước).
-          </p>
+                          <IconCopy width={14} height={14} />
+                          {copiedId === lesson.id ? 'Đã copy!' : 'Copy tin'}
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+            {!loading && totalActionItems > 6 && (
+              <div className="today-more-hint" data-testid="today-more-actions-hint">
+                <span>
+                  Hiển thị 6 / {totalActionItems} buổi cần xử lý.
+                </span>{' '}
+                <button
+                  type="button"
+                  className="today-link-btn"
+                  onClick={() => onNavigate('queue')}
+                >
+                  Xem tất cả trong Hàng đợi
+                </button>
+              </div>
+            )}
+          </section>
         </div>
-        <div className="today-cleanup-actions">
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            disabled={counts.completed === 0 || confirmBusy}
-            onClick={() => setConfirmDialog({ type: 'clear_done' })}
-          >
-            Xóa buổi đã xong ({counts.completed})
-          </button>
-          <button
-            type="button"
-            className="btn btn-danger btn-sm"
-            disabled={lessons.length === 0 || confirmBusy}
-            onClick={() => setConfirmDialog({ type: 'clear_all_lessons' })}
-          >
-            Xóa toàn bộ lịch
-          </button>
-          {onOpenDataManager && (
+
+        <aside className="today-col-side">
+          {/* Status + 1-click mode toggle */}
+          <section className="card today-status-card-stacked" data-testid="today-status-card">
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: '0.96rem' }}>
+                <IconZalo width={17} height={17} />
+                Chế độ gửi Zalo
+              </span>
+              {appVersion && (
+                <span className="today-meta-text">v{appVersion}</span>
+              )}
+            </div>
+
+            <div>
+              <span className={badge.className} data-testid="today-zalo-badge">{badge.label}</span>
+            </div>
+
+            <div className="today-mode-switch today-mode-switch-full" role="group" aria-label="Chế độ gửi Zalo">
+              <button
+                type="button"
+                className={`today-mode-btn${zaloStatus?.mode !== 'real' ? ' active-safe' : ''}`}
+                disabled={switchingMode || zaloStatus?.mode === 'dry-run'}
+                onClick={() => void handleSwitchMode('dry-run')}
+              >
+                Chạy thử an toàn
+              </button>
+              <button
+                type="button"
+                className={`today-mode-btn${zaloStatus?.mode === 'real' ? ' active-real' : ''}`}
+                disabled={switchingMode || zaloStatus?.mode === 'real'}
+                onClick={() => void handleSwitchMode('real')}
+              >
+                Gửi Zalo thật
+              </button>
+            </div>
+
+            {zaloStatus?.browserLabel && (
+              <span className="today-meta-text" style={{ fontSize: '0.8rem' }}>
+                Trình duyệt tự động: <strong>{zaloStatus.browserLabel}</strong>
+              </span>
+            )}
+          </section>
+
+          {/* Summary counters (clickable 2x2 tiles) */}
+          <section className="today-stats-2x2" aria-label="Thống kê nhanh">
             <button
               type="button"
-              className="btn btn-danger-solid btn-sm"
-              onClick={onOpenDataManager}
+              className="card today-stat today-stat-btn"
+              onClick={() => onNavigate('queue', { status: 'scheduled' })}
             >
-              Reset app về như mới
+              <div className="today-stat-top">
+                <span className="today-stat-label">Chờ gửi tự động</span>
+                <span className="today-stat-icon is-primary"><IconClock width={16} height={16} /></span>
+              </div>
+              <strong className="today-stat-value" style={{ color: 'var(--primary)' }}>{counts.scheduled}</strong>
             </button>
+            <button
+              type="button"
+              className="card today-stat today-stat-btn"
+              onClick={() => onNavigate('queue', { status: 'pending_approval' })}
+            >
+              <div className="today-stat-top">
+                <span className="today-stat-label">Chờ bạn duyệt</span>
+                <span className="today-stat-icon is-warning"><IconShield width={16} height={16} /></span>
+              </div>
+              <strong className="today-stat-value" style={{ color: 'var(--warning)' }}>{counts.pendingApproval}</strong>
+            </button>
+            <button
+              type="button"
+              className="card today-stat today-stat-btn"
+              onClick={() => onNavigate('queue', { status: 'sent' })}
+            >
+              <div className="today-stat-top">
+                <span className="today-stat-label">Đã gửi thành công</span>
+                <span className="today-stat-icon is-success"><IconCheck width={16} height={16} /></span>
+              </div>
+              <strong className="today-stat-value" style={{ color: 'var(--success)' }}>{counts.sent}</strong>
+            </button>
+            <button
+              type="button"
+              className="card today-stat today-stat-btn"
+              onClick={() => onNavigate('queue', { status: 'attention' })}
+            >
+              <div className="today-stat-top">
+                <span className="today-stat-label">Quá hạn / Cần xem</span>
+                <span className="today-stat-icon is-danger"><IconAlert width={16} height={16} /></span>
+              </div>
+              <strong className="today-stat-value" style={{ color: counts.attention > 0 ? 'var(--danger)' : 'var(--text-muted)' }}>
+                {counts.attention}
+              </strong>
+            </button>
+          </section>
+
+          {/* Quick data cleanup controls */}
+          <section className="card-soft today-cleanup-vertical" data-testid="today-cleanup-card">
+            <div>
+              <strong style={{ fontSize: '0.94rem', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <IconTrash width={15} height={15} />
+                Quản lý dữ liệu nhanh
+              </strong>
+              <p style={{ margin: '3px 0 0', fontSize: '0.82rem', color: 'var(--text-muted)' }}>
+                Luôn hỏi xác nhận trước khi xóa.
+              </p>
+            </div>
+            <div className="today-cleanup-actions">
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={counts.completed === 0 || confirmBusy}
+                onClick={() => setConfirmDialog({ type: 'clear_done' })}
+              >
+                Xóa buổi đã xong ({counts.completed})
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger btn-sm"
+                disabled={lessons.length === 0 || confirmBusy}
+                onClick={() => setConfirmDialog({ type: 'clear_all_lessons' })}
+              >
+                Xóa toàn bộ lịch
+              </button>
+              {onOpenDataManager && (
+                <button
+                  type="button"
+                  className="btn btn-danger-solid btn-sm"
+                  onClick={onOpenDataManager}
+                >
+                  Reset app về như mới
+                </button>
+              )}
+            </div>
+          </section>
+
+          {/* Desktop utilities */}
+          {desktop && (
+            <section className="card today-desktop-bar" data-testid="today-desktop-bar">
+              <label className="today-autostart-label" style={{ fontSize: '0.86rem' }}>
+                <input
+                  type="checkbox"
+                  checked={autoStart}
+                  onChange={(e) => void handleToggleAutoStart(e.target.checked)}
+                />
+                <span>Khởi động cùng Windows (chạy ngầm ở khay hệ thống)</span>
+              </label>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => void handleOpenDataFolder()}
+              >
+                <IconFolder width={15} height={15} />
+                Mở thư mục dữ liệu
+              </button>
+            </section>
           )}
-        </div>
-      </section>
-
-      {/* Desktop utilities */}
-      {desktop && (
-        <section className="card today-desktop-bar" data-testid="today-desktop-bar">
-          <label className="today-autostart-label">
-            <input
-              type="checkbox"
-              checked={autoStart}
-              onChange={(e) => void handleToggleAutoStart(e.target.checked)}
-            />
-            <span>Khởi động cùng Windows (chạy ngầm ở khay hệ thống để tự gửi đúng giờ)</span>
-          </label>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => void handleOpenDataFolder()}
-          >
-            Mở thư mục dữ liệu
-          </button>
-        </section>
-      )}
+        </aside>
+      </div>
 
       <ConfirmModal
         open={Boolean(confirmDialog)}

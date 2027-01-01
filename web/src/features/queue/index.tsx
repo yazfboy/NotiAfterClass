@@ -479,100 +479,80 @@ export function QueueFeature({ initialStatus = 'all' }: QueueFeatureProps) {
         </div>
       </div>
 
-      {scheduler && (
-        <div
-          className="card mb-16"
-          data-testid="scheduler-status-bar"
-          style={{
-            padding: '10px 14px',
-            display: 'flex',
-            flexWrap: 'wrap',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 10,
-            background: 'var(--surface-muted)',
-            fontSize: '0.84rem',
-          }}
-        >
-          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
-            <span className={scheduler.running ? 'badge badge-success' : 'badge badge-muted'}>
-              {scheduler.running ? 'Tự động gửi: Bật' : 'Tự động gửi: Tắt'}
-            </span>
-            <span style={{ color: 'var(--text-muted)' }}>Giờ VN: {scheduler.currentTimeLocal}</span>
+      <div className="card queue-toolbar mb-16">
+        <div className="filter-pills" role="group" aria-label="Lọc nhanh trạng thái" style={{ marginBottom: 0 }}>
+          {[
+            { key: 'all', label: `Tất cả (${statusCounts.all ?? 0})` },
+            { key: 'scheduled', label: `Chờ gửi (${statusCounts.scheduled ?? 0})` },
+            { key: 'pending_approval', label: `Chờ duyệt (${statusCounts.pending_approval ?? 0})` },
+            { key: 'attention', label: `Cần xem (${statusCounts.attention ?? 0})` },
+            { key: 'sent', label: `Đã gửi (${statusCounts.sent ?? 0})` },
+            { key: 'overdue', label: `Quá hạn (${statusCounts.overdue ?? 0})` },
+            { key: 'failed', label: `Gửi lỗi (${statusCounts.failed ?? 0})` },
+            { key: 'postponed', label: `Đã hoãn (${statusCounts.postponed ?? 0})` },
+            { key: 'cancelled', label: `Đã hủy (${statusCounts.cancelled ?? 0})` },
+          ].map((pill) => (
+            <button
+              key={pill.key}
+              type="button"
+              className={`filter-pill${statusFilter === pill.key ? ' active' : ''}`}
+              aria-pressed={statusFilter === pill.key}
+              onClick={() => setStatusFilter(pill.key)}
+            >
+              {pill.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="queue-toolbar-row">
+          <div className="queue-toolbar-selects">
+            <div className="form-field" style={{ minWidth: 'min(170px, 100%)', flex: '1 1 170px' }}>
+              <label htmlFor="queue-filter-class">Lọc theo lớp</label>
+              <select
+                id="queue-filter-class"
+                className="input"
+                value={classFilter}
+                onChange={(e) => setClassFilter(e.target.value)}
+              >
+                <option value="all">Tất cả lớp</option>
+                {classes.map((c) => (
+                  <option key={c.id} value={String(c.id)}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="form-field" style={{ minWidth: 'min(190px, 100%)', flex: '1 1 190px' }}>
+              <label htmlFor="queue-filter-status">Lọc theo trạng thái</label>
+              <select
+                id="queue-filter-status"
+                className="input"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+              >
+                <option value="all">Tất cả trạng thái ({statusCounts.all})</option>
+                <option value="attention">Quá hạn / Cần xem ({statusCounts.attention ?? 0})</option>
+                {LESSON_STATUSES.map((st) => (
+                  <option key={st} value={st}>
+                    {STATUS_META[st].label} ({statusCounts[st] ?? 0})
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
-          <span style={{ color: 'var(--text-muted)' }}>
-            Quét gần nhất: {scheduler.lastTickAt ? formatVietnamTime(scheduler.lastTickAt) : 'Chưa chạy'}
-          </span>
-        </div>
-      )}
 
-      <div className="filter-pills" role="group" aria-label="Lọc nhanh trạng thái">
-        {[
-          { key: 'all', label: `Tất cả (${statusCounts.all ?? 0})` },
-          { key: 'scheduled', label: `Chờ gửi (${statusCounts.scheduled ?? 0})` },
-          { key: 'pending_approval', label: `Chờ duyệt (${statusCounts.pending_approval ?? 0})` },
-          { key: 'attention', label: `Cần xem (${statusCounts.attention ?? 0})` },
-          { key: 'sent', label: `Đã gửi (${statusCounts.sent ?? 0})` },
-          { key: 'overdue', label: `Quá hạn (${statusCounts.overdue ?? 0})` },
-          { key: 'failed', label: `Gửi lỗi (${statusCounts.failed ?? 0})` },
-          { key: 'postponed', label: `Đã hoãn (${statusCounts.postponed ?? 0})` },
-          { key: 'cancelled', label: `Đã hủy (${statusCounts.cancelled ?? 0})` },
-        ].map((pill) => (
-          <button
-            key={pill.key}
-            type="button"
-            className={`filter-pill${statusFilter === pill.key ? ' active' : ''}`}
-            aria-pressed={statusFilter === pill.key}
-            onClick={() => setStatusFilter(pill.key)}
-          >
-            {pill.label}
-          </button>
-        ))}
-      </div>
-
-      <div
-        className="card mb-16"
-        style={{
-          padding: '14px 16px',
-          display: 'flex',
-          flexWrap: 'wrap',
-          gap: 12,
-          alignItems: 'flex-end',
-        }}
-      >
-        <div className="form-field" style={{ minWidth: 'min(180px, 100%)', flex: '1 1 180px' }}>
-          <label htmlFor="queue-filter-class">Lọc theo lớp</label>
-          <select
-            id="queue-filter-class"
-            className="input"
-            value={classFilter}
-            onChange={(e) => setClassFilter(e.target.value)}
-          >
-            <option value="all">Tất cả lớp</option>
-            {classes.map((c) => (
-              <option key={c.id} value={String(c.id)}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="form-field" style={{ minWidth: 'min(200px, 100%)', flex: '1 1 200px' }}>
-          <label htmlFor="queue-filter-status">Lọc theo trạng thái</label>
-          <select
-            id="queue-filter-status"
-            className="input"
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-          >
-            <option value="all">Tất cả trạng thái ({statusCounts.all})</option>
-            <option value="attention">Quá hạn / Cần xem ({statusCounts.attention ?? 0})</option>
-            {LESSON_STATUSES.map((st) => (
-              <option key={st} value={st}>
-                {STATUS_META[st].label} ({statusCounts[st] ?? 0})
-              </option>
-            ))}
-          </select>
+          {scheduler && (
+            <div className="queue-scheduler-pill" data-testid="scheduler-status-bar">
+              <span className={scheduler.running ? 'badge badge-success' : 'badge badge-muted'}>
+                {scheduler.running ? 'Tự động gửi: Bật' : 'Tự động gửi: Tắt'}
+              </span>
+              <span>Giờ VN: {scheduler.currentTimeLocal}</span>
+              <span>
+                Quét: {scheduler.lastTickAt ? formatVietnamTime(scheduler.lastTickAt) : 'Chưa chạy'}
+              </span>
+            </div>
+          )}
         </div>
       </div>
 
@@ -977,42 +957,26 @@ export function QueueFeature({ initialStatus = 'all' }: QueueFeatureProps) {
                   </form>
                 ) : (
                   <div
-                    className="queue-lesson-preview"
+                    className="zalo-bubble-preview queue-lesson-preview"
                     data-testid={`lesson-preview-${lesson.id}`}
-                    style={{
-                      whiteSpace: 'pre-wrap',
-                      background: 'var(--surface-muted)',
-                      border: '1px solid var(--border)',
-                      borderRadius: 'var(--radius-sm)',
-                      padding: '12px 14px',
-                      fontSize: '0.92rem',
-                      lineHeight: 1.5,
-                    }}
                   >
                     {previewText}
                   </div>
                 )}
 
-                <div
-                  style={{
-                    display: 'flex',
-                    flexWrap: 'wrap',
-                    gap: 16,
-                    marginTop: 10,
-                    fontSize: '0.82rem',
-                    color: 'var(--text-muted)',
-                  }}
-                >
-                  <span>Dự kiến gửi (giờ VN): {formatVietnamTime(lesson.scheduled_send_at)}</span>
-                  <span>Lần thử: {lesson.attempts}</span>
-                  {lesson.sent_at && (
-                    <span
-                      style={{ color: 'var(--success)', fontWeight: 600 }}
-                      data-testid={`lesson-sent-at-${lesson.id}`}
-                    >
-                      Đã gửi lúc: {formatVietnamTime(lesson.sent_at)}
-                    </span>
-                  )}
+                <div className="lesson-card-footer">
+                  <div className="lesson-meta-strip">
+                    <span>Dự kiến gửi (giờ VN): {formatVietnamTime(lesson.scheduled_send_at)}</span>
+                    <span>Lần thử: {lesson.attempts}</span>
+                    {lesson.sent_at && (
+                      <span
+                        style={{ color: 'var(--success)', fontWeight: 600 }}
+                        data-testid={`lesson-sent-at-${lesson.id}`}
+                      >
+                        Đã gửi lúc: {formatVietnamTime(lesson.sent_at)}
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 {lesson.last_error && (
